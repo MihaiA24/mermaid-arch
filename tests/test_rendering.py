@@ -68,49 +68,6 @@ def test_oversize_png_fails_before_browser_launch() -> None:
     assert "--scale" in caught.value.diagnostics[0].hint
 
 
-@pytest.fixture
-def icons(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("MERMAID_ARCH_CACHE", str(tmp_path))
-    path = tmp_path / "icons"
-    path.mkdir()
-    (path / "test.json").write_text(
-        json.dumps(
-            {
-                "prefix": "test",
-                "width": 24,
-                "height": 24,
-                "lastModified": 1700000000,
-                "icons": {
-                    "account": {
-                        "body": (
-                            '<defs><linearGradient id="paint"><stop stop-color="red"/>'
-                            '<stop offset="1" stop-color="blue"/></linearGradient></defs>'
-                            '<path fill="url(#paint)" stroke="#0a7" stroke-width="3" '
-                            'd="M2 2h20v20H2z"/>'
-                        )
-                    },
-                    "store": {
-                        "body": (
-                            '<defs><linearGradient id="paint"><stop stop-color="green"/>'
-                            '<stop offset="1" stop-color="yellow"/></linearGradient></defs>'
-                            '<path fill="url(#paint)" d="M2 2h20v20H2z"/>'
-                        )
-                    },
-                    "badge": {
-                        "body": (
-                            '<circle cx="12" cy="12" r="10" fill="#e11d48"/>'
-                            '<rect x="8" y="8" width="8" height="8"/>'
-                            '<g stroke="#0a7" stroke-width="2">'
-                            '<path stroke="none" d="M2 2h4v4H2z"/><path d="M18 2h4v4h-4z"/></g>'
-                        )
-                    },
-                },
-                "aliases": {"person": {"parent": "account"}, "member": {"parent": "person"}},
-            }
-        )
-    )
-
-
 @pytest.mark.parametrize(
     ("source", "suggestion"),
     [

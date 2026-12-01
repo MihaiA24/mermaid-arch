@@ -55,6 +55,7 @@ def test_doctor_says_how_to_replace_the_bundled_d2(monkeypatch: pytest.MonkeyPat
 def test_doctor_without_chromium_reports_fonts_as_undetermined() -> None:
     checks = _doctor()
 
+    assert checks["pele"].status == "ok"
     assert checks["chromium"].status == "missing"
     assert checks["fonts"].status == "missing"
     assert "could not be determined: Chromium did not launch" in checks["fonts"].detail

@@ -10,6 +10,7 @@ from playwright.sync_api import Error as PlaywrightError
 from mermaid_arch.browser import BrowserSession
 from mermaid_arch.mermaid import render_mermaid
 from mermaid_arch.models import Engine, RenderOptions, Source
+from mermaid_arch.pele import pele_dark, render_pele
 from mermaid_arch.pipeline import render_source
 from mermaid_arch.viewer import build_html
 
@@ -69,8 +70,8 @@ def test_mermaid_svg_ids_follow_output_names_and_fonts_are_reported(
 @pytest.mark.parametrize(
     "options",
     [
-        RenderOptions(preset="archify", dark_theme="forest"),
-        RenderOptions(mermaid_config={"theme": "base"}, dark_theme="forest"),
+        RenderOptions(preset="archify", dark_theme="forest", renderer="mermaid"),
+        RenderOptions(mermaid_config={"theme": "base"}, dark_theme="forest", renderer="mermaid"),
     ],
 )
 def test_html_renders_mermaid_once_when_the_theme_is_pinned(
@@ -90,5 +91,30 @@ def test_html_renders_mermaid_once_when_the_theme_is_pinned(
         source=text,
         light_svg=targets["svg"].read_text(),
         dark_svg=None,
+    )
+    assert targets["html"].read_bytes() == expected.encode()
+
+
+@pytest.mark.browser
+@pytest.mark.parametrize("preset", [None, "archify"])
+def test_html_renders_pele_once_and_darkens_it_without_a_preset(
+    browser_session, tmp_path: Path, preset: str | None
+) -> None:
+    text = "flowchart TB\n a --> b"
+    source = Source(tmp_path / "diagram.mmd", text=text)
+    targets = {"svg": tmp_path / "diagram.svg", "html": tmp_path / "diagram.html"}
+    with patch("mermaid_arch.pipeline.render_pele", wraps=render_pele) as render:
+        result = render_source(source, targets, RenderOptions(preset=preset), browser_session)
+
+    assert result.ok, result.diagnostics
+    assert render.call_count == 1
+    light = targets["svg"].read_text()
+    expected = build_html(
+        title="diagram",
+        engine=Engine.MERMAID,
+        source=text,
+        light_svg=light,
+        # With a preset, the preset's own dark rules darken the one variant.
+        dark_svg=None if preset else pele_dark(light, "mermaid-arch-diagram"),
     )
     assert targets["html"].read_bytes() == expected.encode()

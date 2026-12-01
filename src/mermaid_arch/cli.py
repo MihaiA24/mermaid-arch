@@ -28,6 +28,7 @@ from mermaid_arch.models import (
     RenderOptions,
     Source,
 )
+from mermaid_arch.pele import RENDERERS
 from mermaid_arch.pipeline import STDIN, Result, markdown_sources, output_stem, render_source
 
 WATCH_INTERVAL_SECONDS = 0.5
@@ -38,7 +39,8 @@ _SUFFIX_FORMATS: dict[str, OutputFormat] = {f".{fmt}": fmt for fmt in OUTPUT_FOR
 # Comments in a Mermaid source that the renderer reads.
 _DIRECTIVES = """Mermaid source directives:
   %% legend: ROLE Label | ROLE Label    draw a key of role colours, ROLE a class nodes carry
-  %% legend-arrows: TEXT                one line under the key that explains the arrows"""
+  %% legend-arrows: TEXT                one line under the key that explains the arrows
+  %% renderer: pele|mermaid             the renderer of this source, overriding --renderer"""
 
 Job = tuple[Source, dict[OutputFormat, Path]]
 # A SOURCE that yields no diagram, such as a missing Markdown file, plans as its failed Result.
@@ -173,7 +175,9 @@ def _engine_options(parser: argparse.ArgumentParser) -> None:
         help="engine of every non-Markdown SOURCE (default: from the suffix; required for -)",
     )
     parser.add_argument("--layout", choices=("dagre", "elk"), help="D2 layout engine")
-    parser.add_argument("--theme", metavar="T", help="D2 theme id or Mermaid theme name")
+    parser.add_argument(
+        "--theme", metavar="T", help="D2 theme id, or Mermaid theme name (--renderer mermaid)"
+    )
     parser.add_argument("--pad", type=_pad, metavar="N", help="D2 padding in pixels")
     parser.add_argument(
         "--target",
@@ -188,6 +192,13 @@ def _engine_options(parser: argparse.ArgumentParser) -> None:
         help="Mermaid config JSON shared by every source; a source's frontmatter overrides it",
     )
     parser.add_argument(
+        "--renderer",
+        choices=RENDERERS,
+        default=RENDERERS[0],
+        help="renderer of Mermaid sources: pele draws its own layout and look; mermaid is the "
+        "bundled Mermaid, for ELK layouts, looks, themes and themeCSS (default: %(default)s)",
+    )
+    parser.add_argument(
         "--icon-pack",
         dest="icon_packs",
         action="append",
@@ -199,8 +210,8 @@ def _engine_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--preset",
         choices=PRESETS,
-        help="built-in Mermaid look, which --config and frontmatter override: archify colours "
-        "nodes by role class (actor app sec data ext danger new later planned)",
+        help="built-in look for either Mermaid renderer, which --config and frontmatter override: "
+        "archify colours nodes by role class (actor app sec data ext danger new later planned)",
     )
     parser.add_argument(
         "--monochrome-icons",
@@ -376,6 +387,7 @@ def _options(args: argparse.Namespace) -> RenderOptions:
         icon_packs=dict(args.icon_packs or ()),
         monochrome_icons=args.monochrome_icons,
         font_files=tuple(args.font_files or ()),
+        renderer=args.renderer,
     )
     if args.command == "check":
         return options

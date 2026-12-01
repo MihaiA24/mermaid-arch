@@ -1,0 +1,98 @@
+/* Archify look under Pele: --preset archify, as archify.css draws it under Mermaid. Colour
+   encodes a role; a status (new later planned) replaces the colour of the role with its own and
+   a dashed border. Roles: actor app sec data ext danger. Give a node a role with
+   `class ID ROLE`, a named edge with `class EDGE_ID ROLE`. classDef and style colours of nodes
+   and subgraphs win over roles; edges keep the preset colours, as under Mermaid. `:root` stands
+   for the SVG root: mermaid-arch swaps in its id and drops these comments. Pele lays text out
+   before this CSS applies, so it changes no font size. */
+
+:root {
+  --bg: #f8fafc; --dot: #e2e8f0; --text: #0f172a; --muted: #475569;
+  --lane-fill: #fff; --lane-stroke: #cbd5e1; --arrow: #64748b; --main: #2563eb;
+  --blue: #2563eb; --blue-fill: #eff6ff;
+  --teal: #0f766e; --teal-fill: #f0fdfa;
+  --violet: #6d28d9; --violet-fill: #f5f3ff;
+  --amber: #b45309; --amber-fill: #fffbeb;
+  --rose: #be123c; --rose-fill: #fff1f2;
+  --slate: #64748b; --slate-fill: #f1f5f9;
+  --shadow: rgba(15, 23, 42, .08);
+  --stroke: var(--slate); --fill: #fff; --dash: none;
+  --pele-bg: var(--bg); --pele-fg: var(--text); --pele-muted: var(--muted);
+  --pele-line: var(--arrow); --pele-surface: var(--fill); --pele-surface-alt: var(--lane-fill);
+  --pele-border: var(--lane-stroke); --pele-accent: var(--main); --pele-radius: 8px;
+}
+/* Dark brand logos need a light chip in dark mode; single-colour icons use currentColor. */
+:root .icon-chip { fill: transparent; }
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0f172a; --dot: #1e293b; --text: #f1f5f9; --muted: #cbd5e1;
+    --lane-fill: #111c2e; --lane-stroke: #334155; --arrow: #94a3b8; --main: #93c5fd;
+    --blue: #93c5fd; --blue-fill: #1c2d46;
+    --teal: #5eead4; --teal-fill: #153631;
+    --violet: #c4b5fd; --violet-fill: #302644;
+    --amber: #fcd34d; --amber-fill: #3c2d1b;
+    --rose: #fda4af; --rose-fill: #44212b;
+    --slate: #94a3b8; --slate-fill: #1e293b;
+    --shadow: rgba(0, 0, 0, .2);
+    --fill: #1e293b;
+  }
+  :root .icon-chip { fill: #e2e8f0; }
+}
+:root .actor { --stroke: var(--slate); --fill: var(--slate-fill); }
+:root .app { --stroke: var(--blue); --fill: var(--blue-fill); }
+:root .sec { --stroke: var(--teal); --fill: var(--teal-fill); }
+:root .data { --stroke: var(--violet); --fill: var(--violet-fill); }
+:root .ext { --stroke: var(--slate); --fill: var(--slate-fill); }
+:root .danger { --stroke: var(--rose); --fill: var(--rose-fill); }
+:root .new { --stroke: var(--amber); --fill: var(--amber-fill); --dash: 6 4; }
+:root .later { --stroke: var(--amber); --fill: var(--lane-fill); --dash: 2 4; }
+:root .planned { --stroke: var(--slate); --fill: transparent; --dash: 4 4; --text: var(--muted); }
+/* Every node outline; parts drawn unfilled or unstroked (cylinder rims, `text` nodes) stay so.
+   No !important on paint: Pele inlines classDef and style as a style attribute, which wins. */
+:root .pele-node > :is(rect, path, polygon, circle, ellipse):not([fill="none"], .icon-chip) {
+  fill: var(--fill);
+}
+:root .pele-node > :is(rect, path, polygon, circle, ellipse):not([stroke="none"], .icon-chip) {
+  stroke: var(--stroke); stroke-width: 1.5px; stroke-dasharray: var(--dash);
+}
+:root .pele-node > :first-child:is(rect, path, polygon, circle, ellipse):not([stroke="none"]) {
+  filter: drop-shadow(0 2px 3px var(--shadow));
+}
+:root .pele-node .pele-label { fill: var(--muted); }
+:root .pele-node .pele-label:not([style]) > [font-weight] { fill: var(--text); }
+:root .pele-actor .pele-label { fill: var(--text) !important; font-weight: 700; }
+:root .pele-node .pele-icon { color: var(--stroke); }
+:root .pele-cluster > rect {
+  fill: var(--lane-fill); fill-opacity: 1; stroke: var(--lane-stroke);
+  stroke-width: 1.2px; stroke-dasharray: var(--dash); rx: 12px !important;
+}
+:root .pele-cluster:not([class="pele-cluster"]) > rect {
+  stroke: var(--stroke); stroke-opacity: .5;
+}
+:root .pele-cluster-label { font-weight: 700; fill: var(--muted); }
+:root .pele-cluster:not([class="pele-cluster"]) > .pele-cluster-label {
+  fill: var(--stroke);
+}
+/* Edges in the arrow colour, thick ones in the main colour, and edges with a role in its. */
+:root .pele-edge:is(.app, .sec, .data, .ext, .danger, .new, .later, .planned) {
+  --edge-ink: var(--stroke);
+}
+:root .pele-edge > path:not(.pele-marker) {
+  stroke: var(--edge-ink, var(--arrow)) !important; stroke-width: 1.5px !important;
+}
+:root .pele-marker { fill: var(--edge-ink, var(--arrow)) !important; }
+:root .pele-edge > path[stroke-width="2.5"] {
+  stroke: var(--edge-ink, var(--main)) !important; stroke-width: 2.5px !important;
+}
+:root .pele-edge:has(> path[stroke-width="2.5"]) > .pele-marker {
+  fill: var(--edge-ink, var(--main)) !important;
+}
+:root .pele-edge-label text { fill: var(--muted); }
+:root .pele-title { fill: var(--text); }
+:root .legend rect {
+  fill: var(--fill); stroke: var(--stroke); stroke-width: 1.5px; stroke-dasharray: var(--dash);
+}
+:root .legend .new { --dash: 3 2; }
+:root .legend .later { --dash: 1.5 2; }
+:root .legend .planned { --dash: 2 2; }
+:root .legend text { fill: var(--muted); font-size: 11px; }

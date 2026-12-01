@@ -1,0 +1,411 @@
+"""Pele, the default renderer of Mermaid sources: Mermaid syntax, Pele's own layout and look."""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Mapping, Sequence
+from functools import cache
+from importlib.resources import files
+from pathlib import Path
+from typing import Any
+
+from playwright.sync_api import Error as PlaywrightError
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
+
+from mermaid_arch.browser import BrowserSession
+from mermaid_arch.mermaid import (
+    _DIRECTIVE,
+    _FONT_TAG,
+    _FRONTMATTER,
+    _JS_HELPERS,
+    _PRESETS,
+    MERMAID_TIMEOUT_SECONDS,
+    _assets,
+    _finish_svg,
+    _fonts,
+    _icon_references,
+    _legend,
+    _unused_roles,
+    load_preset,
+    merge_config,
+)
+from mermaid_arch.models import Diagnostic, DiagramError, SvgResult, error, warning
+
+PELE_VERSION = "1.13.0"
+# The Mermaid renderers a source can pick with `%% renderer:`; the first is the default.
+RENDERERS = ("pele", "mermaid")
+_RENDERER = re.compile(r"^[ \t]*%%[ \t]*renderer:(.*)$", re.M)
+# Source config keys only Mermaid reads. Pele takes its font from the --config file alone.
+_MERMAID_ONLY = re.compile(
+    r"""(?:^|[\s{,"'])(layout|look|theme|themeVariables|themeCSS|fontFamily)["']?\s*:""", re.M
+)
+_PIXELS = re.compile(r"\s*(\d+(?:\.\d+)?)(?:px)?\s*")
+_COMMENT = re.compile(r"/\*.*?\*/\s*", re.S)
+# The viewer's dark variant: Pele's dark palette on the viewer's dark canvas.
+_DARK = (
+    "--pele-bg:#1e1e2e;--pele-fg:#cecdc3;--pele-muted:#878580;--pele-line:#cecdc3;"
+    "--pele-surface:#1c1b1a;--pele-surface-alt:#282726;--pele-border:#403e3c;"
+    "--pele-accent:#4385be;--pele-critical:#d14d41"
+)
+_RENDER = (
+    r"""args => {
+  // Start the render after this call returns, so that Python can wait for it with a deadline
+  // that holds even while a layout never yields the main thread.
+  setTimeout(async () => { window.mermaidArchResult = await render(args); }, 0);
+
+  async function render({source, id, options, markup, monochrome, presetCSS, fontTag, legend}) {
+    try {
+      seedRandom();
+      // Pele measures labels as it lays them out: --font faces must be loaded before that.
+      await Promise.all([...document.fonts].map(face => face.load()));
+      const icons = name => Object.hasOwn(markup, name) ? markup[name] : null;
+      let svg;
+      try {
+        ({svg} = pele.render(source, {...options, icons}));
+      } catch (e) {
+        const line = e.line ?? 0;
+        return {ok: false, code: e.code ?? null, message: String(e.message || e), line};
+      }
+      const container = document.getElementById('container');
+      container.innerHTML = svg;
+      const root = container.querySelector(':scope > svg');
+      root.id = id;
+      // Pele applies a classDef to a named edge but leaves the class name off its group; with
+      // the name there, shared CSS can colour edges by role.
+      const model = pele.parse(source, {config: options.config});
+      for (const edge of Array.isArray(model?.edges) ? model.edges : []) {
+        if (!edge.id || !edge.classes?.length) continue;
+        root.querySelector(`g.pele-edge[data-id="${CSS.escape(edge.id)}"]`)
+          ?.classList.add(...edge.classes);
+      }
+      // Each use inlines the icon's artwork again: give every copy's ids a diagram-scoped name,
+      // so neither two uses nor two inlined diagrams share a gradient or clip path.
+      let count = 0;
+      for (const icon of root.querySelectorAll('svg.pele-icon')) {
+        // Pele draws a single-colour icon in the diagram's text colour; as documented, it follows
+        // the colour its label is given.
+        const fill = icon.parentElement.querySelector(':scope > text.pele-label')?.style.fill;
+        if (fill) icon.style.color = fill;
+        const ids = new Map([...icon.querySelectorAll('[id]')]
+          .map(element => [element.id, `${id}_iconify-${count++}`]));
+        const rename = key => ids.get(key) ?? key;
+        for (const element of ids.size ? icon.querySelectorAll('*') : []) {
+          for (const attribute of [...element.attributes]) {
+            let value = attribute.value
+              .replace(/url\(#([^)]+)\)/g, (_, key) => `url(#${rename(key)})`);
+            if (attribute.name === 'id') value = rename(value);
+            else if (attribute.localName === 'href' && value.startsWith('#')) {
+              value = '#' + rename(value.slice(1));
+            }
+            if (value !== attribute.value) attribute.value = value;
+          }
+        }
+      }
+      if (monochrome) {
+        for (const shape of root.querySelectorAll('svg.pele-icon svg *')) {
+          for (const name of ['fill', 'stroke']) {
+            if (![null, 'none'].includes(shape.getAttribute(name))) {
+              shape.setAttribute(name, 'currentColor');
+            }
+            if (!['', 'none'].includes(shape.style.getPropertyValue(name))) {
+              shape.style.setProperty(name, 'currentColor');
+            }
+          }
+        }
+      }
+      const round = value => Math.round(value * 1000) / 1000;
+      if (presetCSS !== null) {
+        const style = document.createElementNS(root.namespaceURI, 'style');
+        style.textContent = presetCSS;
+        root.prepend(style);
+        // Brand logos keep their own colours; a chip behind each keeps dark ones legible on a
+        // dark canvas.
+        for (const icon of root.querySelectorAll('svg.pele-icon:has(> svg.iconify-brand)')) {
+          const [x, y, w, h] = ['x', 'y', 'width', 'height'].map(name => icon[name].baseVal.value);
+          icon.insertAdjacentHTML('beforebegin', `<rect class="icon-chip" x="${round(x - 2)}" `
+            + `y="${round(y - 2)}" width="${round(w + 4)}" height="${round(h + 4)}" rx="3"/>`);
+        }
+      }
+      await document.fonts.ready;
+      const unusedRoles = legend ? addLegend(root, legend) : [];
+      if (presetCSS !== null) {
+        // The preset's dotted canvas, sized to the final viewBox, under everything drawn.
+        const {x, y, width, height} = root.viewBox.baseVal;
+        const box = `x="${round(x)}" y="${round(y)}" width="${round(width)}" `
+          + `height="${round(height)}"`;
+        root.querySelector(':scope > style').insertAdjacentHTML('afterend',
+          `<defs><pattern id="${id}-canvas-dots" width="24" height="24" `
+          + 'patternUnits="userSpaceOnUse"><circle cx="12" cy="12" r=".85" '
+          + 'style="fill:var(--dot,#e2e8f0)"/></pattern></defs>'
+          + '<g class="pele-canvas" aria-hidden="true" pointer-events="none">'
+          + `<rect ${box} style="fill:var(--bg,#f8fafc)"/>`
+          + `<rect ${box} fill="url(#${id}-canvas-dots)"/></g>`);
+      }
+      pruneStyles(root);
+      roundNumbers(root);
+      return {ok: true, unusedRoles, ...(await finish(root, fontTag))};
+    } catch (e) {
+      return {ok: false, code: null, message: String(e.message || e), line: 0};
+    }
+  }
+"""
+    + _JS_HELPERS
+    + "}"
+)
+
+
+def renderer_for(source: str, default: str) -> str:
+    """The renderer `source`'s `%% renderer:` directive names, else `default`."""
+    found = _RENDERER.search(source)
+    if found is None:
+        return default
+    line = source.count("\n", 0, found.start()) + 1
+    if duplicate := _RENDERER.search(source, found.end()):
+        raise DiagramError(
+            error(
+                "mermaid/renderer",
+                "second `%% renderer:` directive",
+                line=source.count("\n", 0, duplicate.start()) + 1,
+                hint="keep one `%% renderer:` directive",
+            )
+        )
+    name = found[1].strip()
+    if name not in RENDERERS:
+        raise DiagramError(
+            error(
+                "mermaid/renderer",
+                f"unknown renderer {name!r}",
+                line=line,
+                hint="write `%% renderer: " + "` or `%% renderer: ".join(RENDERERS) + "`",
+            )
+        )
+    return name
+
+
+def pele_dark(svg: str, svg_id: str) -> str:
+    """`svg`, rendered by Pele without a preset, in Pele's dark palette."""
+    # The root element is the first line.
+    head, _, rest = svg.partition("\n")
+    return f"{head}\n<style>#{svg_id}{{{_DARK}}}</style>\n{rest}"
+
+
+def render_pele(
+    session: BrowserSession,
+    source: str,
+    *,
+    config: Mapping[str, object] | None = None,
+    icon_packs: Mapping[str, str] | None = None,
+    svg_id: str = "mermaid-arch",
+    preset: str | None = None,
+    monochrome_icons: bool = False,
+    font_files: Sequence[Path] = (),
+) -> SvgResult:
+    """Render `source` with Pele; the arguments mean what they mean for `render_mermaid`.
+
+    Pele reads the config's font, font size and diagram settings such as `flowchart`; it
+    ignores themes, looks, layouts and themeCSS. Frontmatter config replaces `config`'s
+    top-level keys whole, where Mermaid merges them key by key.
+    """
+    site = merge_config(load_preset(preset) if preset else {}, config or {})
+    legend, legend_line = _legend(source)
+    references = _icon_references(source)
+    packs, routes, faces, modified = _assets(references, icon_packs, font_files)
+    markup = {
+        written: _icon_markup(packs[name], icon, brand=not monochrome_icons)
+        for name, uses in references.items()
+        for written, icon, _ in uses
+    }
+    try:
+        with session.kept_page(routes, script=_bundle()) as page:
+            page.evaluate(
+                _RENDER,
+                {
+                    "source": source,
+                    "id": svg_id,
+                    "options": _options(site, svg_id),
+                    "markup": markup,
+                    "monochrome": monochrome_icons,
+                    "presetCSS": (
+                        _COMMENT.sub(
+                            "", (_PRESETS / f"{preset}.pele.css").read_text("utf-8")
+                        ).replace(":root", f"#{svg_id}")
+                        if preset
+                        else None
+                    ),
+                    "fontTag": _FONT_TAG,
+                    "legend": legend,
+                },
+            )
+            result = page.wait_for_function(
+                "() => window.mermaidArchResult", timeout=MERMAID_TIMEOUT_SECONDS * 1000
+            ).json_value()
+            fonts = _fonts(page) if result["ok"] else ()
+    except PlaywrightTimeoutError:
+        raise DiagramError(
+            error(
+                "mermaid/timeout",
+                f"Pele did not finish within {MERMAID_TIMEOUT_SECONDS} s",
+                hint="split the diagram into an overview plus drill-down diagrams",
+            )
+        ) from None
+    except PlaywrightError as exc:
+        raise DiagramError(error("mermaid/render", str(exc))) from None
+    if not result["ok"]:
+        raise DiagramError(_failure(result))
+    diagnostics = _ignored(source, config)
+    diagnostics += _unused_roles(result["unusedRoles"], legend_line)
+    svg = _finish_svg(result, faces, diagnostics)
+    return SvgResult(svg, tuple(diagnostics), modified, fonts)
+
+
+def _options(site: Mapping[str, Any], svg_id: str) -> dict[str, object]:
+    """Pele's render options from Mermaid config: it lays text out in the options' font only."""
+    variables = site.get("themeVariables")
+    variables = variables if isinstance(variables, Mapping) else {}
+    flowchart = site.get("flowchart")
+    flowchart = flowchart if isinstance(flowchart, Mapping) else {}
+    options: dict[str, object] = {
+        "config": site,
+        "idPrefix": svg_id,
+        "responsive": False,
+        "autoDirection": False,
+    }
+    family = variables.get("fontFamily", site.get("fontFamily"))
+    if isinstance(family, str):
+        options["fontFamily"] = family
+    size = site.get("fontSize")
+    pixels = variables.get("fontSize")
+    if not isinstance(size, int | float) and isinstance(pixels, str):
+        parsed = _PIXELS.fullmatch(pixels)
+        size = float(parsed[1]) if parsed else None
+    if isinstance(size, int | float):
+        options["fontSize"] = size
+    if isinstance(padding := flowchart.get("diagramPadding"), int | float):
+        options["padding"] = padding
+    return options
+
+
+def _icon_markup(pack: Mapping[str, Any], icon: str, *, brand: bool) -> str | None:
+    """Icon `icon` of Iconify pack `pack` as an SVG element, as Iconify builds it.
+
+    Aliases resolve to their parent, adding their flips and rotation; None for an alias chain
+    that ends nowhere. `brand` marks artwork with colours of its own, as opposed to artwork
+    drawn in `currentColor`.
+    """
+    icons, aliases = pack["icons"], pack.get("aliases", {})
+    chain: list[Mapping[str, Any]] = []
+    name: object = icon
+    while len(chain) <= len(aliases) and isinstance(name, str):
+        if isinstance(icons.get(name), dict):
+            chain += [icons[name], pack]
+            break
+        alias = aliases.get(name)
+        if not isinstance(alias, dict):
+            return None
+        chain.append(alias)
+        name = alias.get("parent")
+    else:
+        return None
+
+    def first(key: str, default: float) -> Any:
+        return next((item[key] for item in chain if key in item), default)
+
+    left, top = first("left", 0), first("top", 0)
+    width, height = first("width", 16), first("height", 16)
+    h_flip = sum(bool(item.get("hFlip")) for item in chain) % 2
+    v_flip = sum(bool(item.get("vFlip")) for item in chain) % 2
+    rotate = sum(item.get("rotate", 0) for item in chain)
+    # Iconify's iconToSVG: a flip moves the box to the origin; rotation turns about its centre.
+    transforms: list[str] = []
+    if h_flip and v_flip:
+        rotate += 2
+    elif h_flip:
+        transforms += [f"translate({_number(width + left)} {_number(-top)})", "scale(-1 1)"]
+        left = top = 0
+    elif v_flip:
+        transforms += [f"translate({_number(-left)} {_number(height + top)})", "scale(1 -1)"]
+        left = top = 0
+    rotate %= 4
+    if rotate == 1:
+        centre = _number(height / 2 + top)
+        transforms.insert(0, f"rotate(90 {centre} {centre})")
+    elif rotate == 2:
+        transforms.insert(0, f"rotate(180 {_number(width / 2 + left)} {_number(height / 2 + top)})")
+    elif rotate == 3:
+        centre = _number(width / 2 + left)
+        transforms.insert(0, f"rotate(-90 {centre} {centre})")
+    if rotate % 2:
+        left, top, width, height = top, left, height, width
+    body = chain[-2]["body"]
+    if transforms:
+        body = f'<g transform="{" ".join(transforms)}">{body}</g>'
+    marked = ' class="iconify-brand"' if brand and "currentColor" not in body else ""
+    box = " ".join(_number(value) for value in (left, top, width, height))
+    return (
+        f'<svg{marked} viewBox="{box}" width="24" height="24" fill="currentColor" stroke="none" '
+        f'stroke-width="1" stroke-linecap="butt" stroke-linejoin="miter">{body}</svg>'
+    )
+
+
+def _number(value: float) -> str:
+    return f"{value:g}"
+
+
+def _failure(result: Mapping[str, Any]) -> Diagnostic:
+    code, message, line = result["code"], result["message"], result["line"] or None
+    if code in ("syntax", "semantic"):
+        return error(
+            "mermaid/parse",
+            message,
+            line=line,
+            hint="repair the syntax at this source line; the excerpt marks the token",
+        )
+    if code == "limit":
+        return error(
+            "mermaid/too-large",
+            f"Pele cannot draw this source: {message}",
+            line=line,
+            hint="split it into an overview plus drill-down diagrams, or add "
+            "`%% renderer: mermaid` to render it with Mermaid",
+        )
+    if code == "unsupported-diagram":
+        return error(
+            "mermaid/renderer-unsupported",
+            f"Pele cannot draw this source: {message}",
+            hint="add `%% renderer: mermaid` to render it with Mermaid",
+        )
+    return error("mermaid/render", message, line=line)
+
+
+def _ignored(source: str, config: Mapping[str, object] | None) -> list[Diagnostic]:
+    """Warnings for the Mermaid-only settings in the source's config and the --config file."""
+    found: dict[str, int] = {}
+    for block in (*_FRONTMATTER.finditer(source), *_DIRECTIVE.finditer(source)):
+        for key in _MERMAID_ONLY.finditer(block[0]):
+            found.setdefault(key[1], source.count("\n", 0, block.start() + key.end()) + 1)
+    ignored = [
+        warning(
+            "mermaid/option-ignored",
+            f"{key} is a Mermaid setting; Pele, the default renderer, draws without it",
+            line=line,
+            hint="add `%% renderer: mermaid` to render this source with Mermaid"
+            + (", or set fontFamily in the --config file" if key == "fontFamily" else ""),
+        )
+        for key, line in found.items()
+    ]
+    ignored += [
+        warning(
+            "mermaid/option-ignored",
+            f"{key} in the --config file is a Mermaid setting; Pele draws without it",
+            hint="add `%% renderer: mermaid` to the sources that need it, or pass "
+            "--renderer mermaid",
+        )
+        for key in ("layout", "look", "theme", "themeCSS")
+        if config is not None and key in config
+    ]
+    return ignored
+
+
+@cache
+def _bundle() -> str:
+    return (files("mermaid_arch") / "assets" / "pele.global.js").read_text(encoding="utf-8")

@@ -27,6 +27,7 @@ from mermaid_arch.models import (
     error,
     warning,
 )
+from mermaid_arch.pele import pele_dark, render_pele, renderer_for
 from mermaid_arch.viewer import build_html
 
 STDIN = Path("-")
@@ -61,6 +62,7 @@ class Result:
     icon_packs: Mapping[str, int | None] = field(default_factory=dict)
     fonts: tuple[str, ...] = ()
     block: int | None = None
+    renderer: str | None = None  # the Mermaid renderer; None for D2
 
     @property
     def ok(self) -> bool:
@@ -70,6 +72,7 @@ class Result:
         data: dict[str, object] = {
             "source": str(self.source),
             "engine": None if self.engine is None else self.engine.value,
+            "renderer": self.renderer,
             "ok": self.ok,
             "outputs": [output.to_json() for output in self.outputs],
             "diagnostics": [diagnostic.to_json() for diagnostic in self.diagnostics],
@@ -104,6 +107,7 @@ def render_source(
     """
     diagnostics: list[Diagnostic] = []
     engine = source.engine
+    renderer: str | None = None
     try:
         text = _text(source)
         engine = engine or engine_for(source.path)
@@ -111,11 +115,15 @@ def render_source(
             diagnostics += _ignored_options(engine, options, targets)
             if warned_engines is not None:
                 warned_engines.add(engine)
+        if engine is Engine.MERMAID:
+            renderer = options.renderer
+            renderer = renderer_for(text, renderer)
+            options = replace(options, renderer=renderer)
         main = _render(engine, source, text, options, session)
         diagnostics += main.warnings
         diagnostics += check_svg(main.svg)
         if any(d.severity == "error" for d in diagnostics):
-            return _result(source, engine, diagnostics)
+            return _result(source, engine, diagnostics, renderer=renderer)
         payloads = [
             (fmt, path, _convert(fmt, engine, source, text, main, options, session, title))
             for fmt, path in targets.items()
@@ -126,7 +134,7 @@ def render_source(
         else:
             outputs = _write_all(payloads)
     except DiagramError as exc:
-        return _result(source, engine, (*diagnostics, *exc.diagnostics))
+        return _result(source, engine, (*diagnostics, *exc.diagnostics), renderer=renderer)
     except PlaywrightError as exc:
         # A crashed or closed Chromium fails this source only; the batch goes on.
         detail = exc.message.strip().splitlines()[0] if exc.message.strip() else type(exc).__name__
@@ -135,8 +143,8 @@ def render_source(
             f"Chromium failed while rendering: {detail}",
             hint="run the command again; if it fails again, run `mermaid-arch doctor`",
         )
-        return _result(source, engine, (*diagnostics, failed))
-    return _result(source, engine, diagnostics, outputs, main)
+        return _result(source, engine, (*diagnostics, failed), renderer=renderer)
+    return _result(source, engine, diagnostics, outputs, main, renderer=renderer)
 
 
 def output_stem(source: Source) -> str:
@@ -191,6 +199,8 @@ def _result(
     diagnostics: Sequence[Diagnostic],
     outputs: tuple[Output, ...] = (),
     rendered: SvgResult | None = None,
+    *,
+    renderer: str | None = None,
 ) -> Result:
     # Engines and checks count lines from the diagram text; receipts count them in `path`.
     shift = source.line - 1
@@ -202,6 +212,7 @@ def _result(
         {} if rendered is None else rendered.icon_packs,
         () if rendered is None else rendered.fonts,
         source.block,
+        renderer,
     )
 
 
@@ -250,6 +261,7 @@ def _ignored_options(
             "--icon-pack": options.icon_packs,
             "--monochrome-icons": options.monochrome_icons,
             "--font": options.font_files,
+            "--renderer": options.renderer != "pele",
         }
         return [
             warning(
@@ -290,11 +302,25 @@ def _ignored_options(
             warning(
                 "options/ignored",
                 "--sketch has no effect on Mermaid sources: it turns on D2's hand-drawn look",
-                hint="set `look: handDrawn` in the source's frontmatter config instead",
+                hint="set `look: handDrawn` in the source's frontmatter config and render it "
+                "with `%% renderer: mermaid`",
             )
         )
-    if options.preset is not None:
-        for flag, value in (("--theme", options.theme), ("--dark-theme", options.dark_theme)):
+    themes = (("--theme", options.theme), ("--dark-theme", options.dark_theme))
+    if options.renderer == "pele":
+        ignored += [
+            warning(
+                "options/ignored",
+                f"{flag} has no effect on sources Pele renders: Pele draws its own look, and the "
+                "HTML viewer's dark variant is Pele's dark palette",
+                hint="add `%% renderer: mermaid` to the source, pass --renderer mermaid, "
+                f"or drop {flag}",
+            )
+            for flag, value in themes
+            if value is not None
+        ]
+    elif options.preset is not None:
+        for flag, value in themes:
             if value is not None:
                 ignored.append(
                     warning(
@@ -327,6 +353,17 @@ def _render(
 def _render_mermaid(
     source: Source, text: str, options: RenderOptions, session: BrowserSession, *, theme: str | None
 ) -> SvgResult:
+    if options.renderer == "pele":
+        return render_pele(
+            session,
+            text,
+            config=options.mermaid_config,
+            icon_packs=options.icon_packs,
+            svg_id=_svg_id(source),
+            preset=options.preset,
+            monochrome_icons=options.monochrome_icons,
+            font_files=options.font_files,
+        )
     return render_mermaid(
         session,
         text,
@@ -405,6 +442,9 @@ def _viewer_variants(
             for theme in dict.fromkeys((light_id, dark_id))
         }
         return svgs[light_id], svgs[dark_id]
+    if options.renderer == "pele":
+        dark = main.svg if options.preset else pele_dark(main.svg, _svg_id(source))
+        return main.svg, dark
     config = options.mermaid_config
     if options.preset or (config is not None and "theme" in config):
         return main.svg, main.svg
