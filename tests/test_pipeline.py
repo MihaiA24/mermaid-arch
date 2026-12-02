@@ -118,3 +118,45 @@ def test_html_renders_pele_once_and_darkens_it_without_a_preset(
         dark_svg=None if preset else pele_dark(light, "mermaid-arch-diagram"),
     )
     assert targets["html"].read_bytes() == expected.encode()
+
+
+@pytest.mark.browser
+@pytest.mark.parametrize(
+    ("preset", "scheme", "fills"),
+    [
+        (None, "light", ["rgb(243, 243, 243)", "rgb(28, 27, 26)"]),
+        (None, "dark", ["rgb(28, 27, 26)", "rgb(243, 243, 243)"]),
+        # The preset's dark mode follows the reader, so the theme button leaves the diagram.
+        ("archify", "light", ["rgb(239, 246, 255)", "rgb(239, 246, 255)"]),
+        ("archify", "dark", ["rgb(28, 45, 70)", "rgb(28, 45, 70)"]),
+    ],
+)
+def test_viewer_theme_button_switches_the_pele_palette(
+    browser_session, tmp_path: Path, preset: str | None, scheme: str, fills: list[str]
+) -> None:
+    source = Source(tmp_path / "diagram.mmd", text="flowchart TB\n a --> b\n class a app")
+    target = tmp_path / "diagram.html"
+    assert render_source(source, {"html": target}, RenderOptions(preset=preset), browser_session).ok
+    with browser_session.page({"/": target.read_text()}, color_scheme=scheme) as page:
+        node = page.locator("#drawing > svg .pele-node[data-id='a'] > :first-child")
+        before = node.evaluate("shape => getComputedStyle(shape).fill")
+        page.locator("#theme").click()
+        assert [before, node.evaluate("shape => getComputedStyle(shape).fill")] == fills
+
+
+@pytest.mark.browser
+def test_pele_outputs_verify_whatever_rendered_between(
+    browser_session, icons, tmp_path: Path
+) -> None:
+    text = (
+        "flowchart LR\n %% legend: app Service\n"
+        ' a@{ icon: "test:account", label: "A" } --> b[B]\n class b app'
+    )
+    source = Source(tmp_path / "diagram.mmd", text=text)
+    targets = {fmt: tmp_path / f"diagram.{fmt}" for fmt in ("svg", "png", "pdf", "html")}
+    options = RenderOptions(preset="archify")
+    assert render_source(source, targets, options, browser_session).ok
+    other = Source(tmp_path / "other.mmd", text="%% renderer: mermaid\nsequenceDiagram\n A->>B: hi")
+    assert render_source(other, {}, RenderOptions(), browser_session).ok
+    result = render_source(source, targets, options, browser_session, verify=True)
+    assert [d.code for d in result.diagnostics] == []

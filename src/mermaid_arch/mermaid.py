@@ -304,9 +304,14 @@ _RENDER = (
                          legend}) {
     try {
       seedRandom();
+      // Mermaid reuses edge-label backgrounds on icon and image captions. Clearing them at the
+      // head of themeCSS puts these rules after Mermaid's own and before the user's, which win.
+      const captions = '.icon-shape p, .image-shape p, .icon-shape .labelBkg, '
+        + '.image-shape .labelBkg { background-color: transparent; }\n'
+        + '.icon-shape .label rect, .image-shape .label rect { fill: transparent; }\n';
       // The shared --config file overrides the defaults above it, never the settings below it.
       const config = {
-        handDrawnSeed: 1, layout: 'dagre', ...site,
+        handDrawnSeed: 1, layout: 'dagre', ...site, themeCSS: captions + (site.themeCSS ?? ''),
         startOnLoad: false, securityLevel: 'strict', suppressErrorRendering: true,
         deterministicIds: true, deterministicIDSeed: 'mermaid-arch'
       };
@@ -329,10 +334,11 @@ _RENDER = (
       // that theme's palette. Reinitialize from the effective theme to avoid mixed palettes.
       let changed = effective.theme !== (config.theme || 'default');
       if (changed) config.theme = effective.theme;
-      // Frontmatter themeCSS replaces the shared CSS. Put the preset's back under it, and mark
-      // the key secure so the render does not replace the merged CSS again.
-      if (presetCSS !== null && effective.themeCSS !== config.themeCSS) {
-        config.themeCSS = presetCSS + '\n' + effective.themeCSS;
+      // Frontmatter themeCSS replaces the shared CSS. Put the caption rules and the preset's CSS
+      // back under it, and mark the key secure so the render does not replace the merged CSS.
+      const replacedCSS = effective.themeCSS !== config.themeCSS;
+      if (replacedCSS) {
+        config.themeCSS = captions + (presetCSS ?? '') + '\n' + effective.themeCSS;
         config.secure = [...effective.secure, 'themeCSS'];
         changed = true;
       }
@@ -383,7 +389,7 @@ _RENDER = (
       pruneStyles(root);
       roundNumbers(root);
       return {
-        ok: true, layout, themeCSS: effective.themeCSS ?? null, unusedRoles,
+        ok: true, layout, replacedCSS, unusedRoles,
         ...(await finish(root, fontTag))
       };
     } catch (e) {
@@ -515,7 +521,7 @@ def render_mermaid(
             )
         )
     css_line = _theme_css_line(source)
-    if css_line is not None and result["themeCSS"] == site.get("themeCSS"):
+    if css_line is not None and not result["replacedCSS"]:
         diagnostics.append(
             warning(
                 "mermaid/theme-css-dropped",
@@ -597,25 +603,50 @@ def _assets(
                 error(d.code, d.message, line=uses[0][2], hint=d.hint) for d in exc.diagnostics
             )
             continue
-        names = set(pack.get("icons", {})) | set(pack.get("aliases", {}))
+        names = set(pack["icons"]) | set(pack.get("aliases", {}))
         for written, icon, line in uses:
-            if icon not in names:
-                close = difflib.get_close_matches(icon, sorted(names), n=3)
-                stem = written[: len(written) - len(icon)]
-                hint = (
-                    "try " + ", ".join(stem + candidate for candidate in close)
-                    if close
-                    else f"choose an icon listed in {path}"
-                )
+            if _artwork(pack, icon):
+                continue
+            if icon in names:
                 problems.append(
-                    error("mermaid/icon-unknown", f"unknown icon {written}", line=line, hint=hint)
+                    error(
+                        "mermaid/icon-unknown",
+                        f"icon {written} has no artwork",
+                        line=line,
+                        hint=f"repair its entry in {path}, or choose another icon",
+                    )
                 )
+                continue
+            close = difflib.get_close_matches(icon, sorted(names), n=3)
+            stem = written[: len(written) - len(icon)]
+            hint = (
+                "try " + ", ".join(stem + candidate for candidate in close)
+                if close
+                else f"choose an icon listed in {path}"
+            )
+            problems.append(
+                error("mermaid/icon-unknown", f"unknown icon {written}", line=line, hint=hint)
+            )
         packs[name] = pack
         stamp = pack.get("lastModified")
         modified[spec] = stamp if isinstance(stamp, int) else None
     if problems:
         raise DiagramError(*problems)
     return packs, routes, faces, modified
+
+
+def _artwork(pack: Mapping[str, Any], icon: str) -> bool:
+    """Whether `icon` names artwork in `pack`, itself or through a chain of aliases."""
+    icons, aliases = pack["icons"], pack.get("aliases", {})
+    seen: set[str] = set()
+    while icon not in icons:
+        alias = aliases.get(icon)
+        parent = alias.get("parent") if isinstance(alias, dict) else None
+        if not isinstance(parent, str) or icon in seen:
+            return False
+        seen.add(icon)
+        icon = parent
+    return isinstance(icons[icon], dict) and isinstance(icons[icon].get("body"), str)
 
 
 def _unused_roles(roles: Sequence[str], legend_line: int | None) -> list[Diagnostic]:
@@ -871,6 +902,7 @@ def _icon_pack(spec: str) -> tuple[Path, dict[str, Any]]:
 
 
 def _validate_pack(pack: object, prefix: str) -> None:
+    # An icon without artwork fails only the sources that draw it; see `_artwork`.
     if (
         not isinstance(pack, dict)
         or pack.get("prefix") != prefix

@@ -114,6 +114,8 @@ def _browser() -> tuple[Check, Check]:
             return chromium, _unknown_fonts(exc.diagnostics[0].message)
         except PlaywrightError as exc:
             return chromium, _unknown_fonts(exc.message.strip().partition("\n")[0])
+        except (OSError, UnicodeDecodeError) as exc:  # pele.global.js missing, unreadable, corrupt
+            return chromium, _unknown_fonts(str(exc))
     if not fonts:
         return chromium, _unknown_fonts("Chromium reported no font for the sample text")
     detail = (

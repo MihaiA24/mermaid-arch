@@ -210,6 +210,18 @@ def test_verify_compares_outputs_without_writing(tmp_path: Path, capsys) -> None
     assert not target.exists()
 
 
+@pytest.mark.browser
+def test_verify_holds_for_a_fresh_pele_render(tmp_path: Path, capsys, in_own_thread) -> None:
+    source = tmp_path / "diagram.mmd"
+    source.write_text("flowchart LR\n a --> b")
+    formats = ["-f", "svg", "-f", "png", "-f", "html"]
+    assert in_own_thread(main, ["render", str(source), *formats]) == 0
+    capsys.readouterr()
+    assert in_own_thread(main, ["render", str(source), *formats, "--verify", "--json"]) == 0
+    [result] = json.loads(capsys.readouterr().out)["results"]
+    assert (result["renderer"], result["diagnostics"]) == ("pele", [])
+
+
 def test_target_and_sketch_reach_d2(tmp_path: Path, capsys) -> None:
     source = tmp_path / "layered.d2"
     source.write_text("a -> b\nlayers: {\n  detail: {\n    c -> d\n  }\n}\n")

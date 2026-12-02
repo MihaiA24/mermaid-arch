@@ -96,14 +96,14 @@ def render_source(
     *,
     title: str | None = None,
     verify: bool = False,
-    warned_engines: set[Engine] | None = None,
+    warned: set[str] | None = None,
 ) -> Result:
     """Render, check and convert `source` before replacing output files individually.
 
     Empty `targets` only checks. Compile/check/conversion errors preserve all previous outputs.
     `verify` writes nothing and instead reports each target that differs from its payload.
-    Share `warned_engines` within a batch with fixed options and output formats to report
-    ignored options once per engine.
+    Share `warned` within a batch with fixed options and output formats to report each
+    ignored-option warning once, on the first source it applies to.
     """
     diagnostics: list[Diagnostic] = []
     engine = source.engine
@@ -111,14 +111,14 @@ def render_source(
     try:
         text = _text(source)
         engine = engine or engine_for(source.path)
-        if warned_engines is None or engine not in warned_engines:
-            diagnostics += _ignored_options(engine, options, targets)
-            if warned_engines is not None:
-                warned_engines.add(engine)
         if engine is Engine.MERMAID:
-            renderer = options.renderer
-            renderer = renderer_for(text, renderer)
+            renderer = renderer_for(text, options.renderer)
             options = replace(options, renderer=renderer)
+        ignored = _ignored_options(engine, options, targets)
+        if warned is not None:
+            ignored = [d for d in ignored if d.message not in warned]
+            warned.update(d.message for d in ignored)
+        diagnostics += ignored
         main = _render(engine, source, text, options, session)
         diagnostics += main.warnings
         diagnostics += check_svg(main.svg)

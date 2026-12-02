@@ -6,16 +6,20 @@
 - **Renderer.** Pele 1.13.0, the default, reads Mermaid syntax and draws it with its own layout
   and look; the tool also bundles Mermaid 12.3.0. A `%% renderer: mermaid` line renders one
   source with Mermaid, `--renderer mermaid` every source; the line wins over the flag. Only
-  Mermaid reads `theme`, `look`, `layout`, `themeVariables` and `themeCSS`: under Pele each is
-  reported as `mermaid/option-ignored`. A source Pele cannot draw, such as ZenUML, fails as
-  `mermaid/renderer-unsupported`. Both hints name `%% renderer: mermaid`.
+  Mermaid reads `theme`, `look`, `layout`, `themeCSS` and most `themeVariables`. Pele reads the
+  chart palettes (`pie1`–`pie8`, `git0`–`git7`, `cScale0`–`cScale8`, `venn1`–`venn8`,
+  `xyChart.plotColorPalette`) and takes `fontFamily` and `fontSize` from the `--config` file
+  alone: under Pele each line that sets another is reported as `mermaid/option-ignored`. A
+  source Pele cannot draw, such as ZenUML, fails as `mermaid/renderer-unsupported`. Both hints
+  name `%% renderer: mermaid`.
 - **Source configuration.** Put spacing in YAML frontmatter `config`, and under Mermaid the
   theme and `themeCSS` too. Under Pele, a frontmatter block such as `flowchart:` replaces the
   same block of the `--config` file whole. Under Mermaid, a source that pins `theme` overrides
   the CLI theme and produces a single-variant HTML viewer; its paper remains light while viewer
   chrome can switch themes. Leave the theme unpinned for separate light and dark variants; Pele
-  sources always get both. A theme name outside the bundled set fails as
-  `mermaid/theme-unknown`; its hint lists the set.
+  sources get both, except under `--preset archify`, whose dark mode follows the reader's
+  colour scheme. A theme name outside the bundled set fails as `mermaid/theme-unknown`; its
+  hint lists the set.
 - **Shared look.** Several diagrams with one look keep theme, spacing and role CSS in one
   Mermaid config JSON passed as `--config FILE`; each source then carries only `class id role`.
   Frontmatter overrides the file per key, and a `theme` in the file pins the theme as
@@ -64,16 +68,7 @@
   regular and brands. `--icon-pack fas=mdi` serves another Iconify pack under that name, so
   `fas:fa-account` draws `mdi:account`. Label icons keep their own colours, so a brand logo
   stays recognisable; a shape without a colour follows the label text. `--monochrome-icons`
-  draws every label icon in the text colour.
-- **Icon labels.** Under Mermaid, if labels have unwanted grey rectangles, put this in
-  `config.themeCSS`:
-
-  ```yaml
-  themeCSS: >-
-    .icon-shape p, .icon-shape .label, .icon-shape .labelBkg { background-color: transparent !important; }
-    .icon-shape .label rect { fill: transparent !important; }
-  ```
-
+  draws every label icon in the text colour, and under Pele every icon shape too.
 - **Role palette.** Use `classDef` and `class` to style one role consistently. Colour encodes
   the role (caller, service, store, external); a dashed or dotted border encodes status (new,
   planned). A part keeps its role in every diagram of a set.
@@ -101,8 +96,8 @@
   arbitrary 800-pixel browser viewport. PDF is one page at the diagram's size. HTML embeds the
   compiled SVG, so the recipient needs neither Mermaid nor network access. SVG is written one
   element per line, so a checked-in file diffs by element; its root id is
-  `mermaid-arch-<output stem>`, so several inline into one page. Under Mermaid, CSS rules that
-  match no element are dropped, and path coordinates are rounded to three decimals.
+  `mermaid-arch-<output stem>`, so several inline into one page. CSS rules that match no
+  element are dropped and coordinates shortened, which keeps the SVG small and diff-friendly.
 - **Evidence and scope.** Name source files in `%% Evidence:` comments. Keep volatile values
   out of labels (counts, versions, dates, timings, line numbers): they go stale while the
   diagram still looks right. Split long request paths into sequence diagrams or drill-downs

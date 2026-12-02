@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Mapping, Sequence
 from functools import cache
@@ -36,9 +37,22 @@ PELE_VERSION = "1.13.0"
 RENDERERS = ("pele", "mermaid")
 _RENDERER = re.compile(r"^[ \t]*%%[ \t]*renderer:(.*)$", re.M)
 # Source config keys only Mermaid reads. Pele takes its font from the --config file alone.
-_MERMAID_ONLY = re.compile(
-    r"""(?:^|[\s{,"'])(layout|look|theme|themeVariables|themeCSS|fontFamily)["']?\s*:""", re.M
-)
+_MERMAID_ONLY = frozenset({"layout", "look", "theme", "themeCSS", "fontFamily"})
+# shortcut: patterns, not a YAML or JSON parser; block scalars and multi-line strings can
+# mislead the scan. Parse the config with line marks if that bites.
+# A key: a word, maybe quoted, before a colon. A mapping value is a flow mapping, or the block
+# of lines below indented deeper.
+_KEY = re.compile(r"""(?:^|[\s{,"'])(\w+)["']?\s*:""", re.M)
+_BLOCK_KEY = re.compile(r"""[ \t]*["']?(\w+)["']?[ \t]*:""")
+_FLOW = re.compile(r"\s*\{")
+_NESTING = {"{": 1, "[": 1, "}": -1, "]": -1}
+# One-line quoted strings and YAML comments, leftmost first, so a `#` in a string is text. A
+# quoted string not followed by `:` is a value, and words inside it are text.
+_TEXT = re.compile(r""""(?:[^"\\\n]|\\.)*"|'(?:[^'\n]|'')*'|(?<!\S)#[^\n]*""")
+_COLON = re.compile(r"\s*:")
+# The themeVariables Pele reads: its chart palettes from any config, the font from --config.
+_PALETTE = re.compile(r"pie[1-8]|git[0-7]|cScale[0-8]|venn[1-8]|xyChart\.plotColorPalette")
+_FONT = frozenset({"fontFamily", "fontSize"})
 _PIXELS = re.compile(r"\s*(\d+(?:\.\d+)?)(?:px)?\s*")
 _COMMENT = re.compile(r"/\*.*?\*/\s*", re.S)
 # The viewer's dark variant: Pele's dark palette on the viewer's dark canvas.
@@ -202,11 +216,13 @@ def render_pele(
 ) -> SvgResult:
     """Render `source` with Pele; the arguments mean what they mean for `render_mermaid`.
 
-    Pele reads the config's font, font size and diagram settings such as `flowchart`; it
-    ignores themes, looks, layouts and themeCSS. Frontmatter config replaces `config`'s
-    top-level keys whole, where Mermaid merges them key by key.
+    Pele reads the config's font, font size, chart palettes and diagram settings such as
+    `flowchart`; it ignores themes, looks, layouts, themeCSS and the other themeVariables.
+    Frontmatter config replaces `config`'s top-level keys whole, where Mermaid merges them key
+    by key.
     """
-    site = merge_config(load_preset(preset) if preset else {}, config or {})
+    base = load_preset(preset) if preset else {}
+    site = merge_config(base, config or {})
     legend, legend_line = _legend(source)
     references = _icon_references(source)
     packs, routes, faces, modified = _assets(references, icon_packs, font_files)
@@ -222,7 +238,7 @@ def render_pele(
                 {
                     "source": source,
                     "id": svg_id,
-                    "options": _options(site, svg_id),
+                    "options": _options(site, (config or {}, base), svg_id),
                     "markup": markup,
                     "monochrome": monochrome_icons,
                     "presetCSS": (
@@ -258,10 +274,14 @@ def render_pele(
     return SvgResult(svg, tuple(diagnostics), modified, fonts)
 
 
-def _options(site: Mapping[str, Any], svg_id: str) -> dict[str, object]:
-    """Pele's render options from Mermaid config: it lays text out in the options' font only."""
-    variables = site.get("themeVariables")
-    variables = variables if isinstance(variables, Mapping) else {}
+def _options(
+    site: Mapping[str, Any], layers: Sequence[Mapping[str, Any]], svg_id: str
+) -> dict[str, object]:
+    """Pele's render options from Mermaid config: it lays text out in the options' font only.
+
+    `layers` are the configs `site` merges, highest first: a font setting in one beats those
+    below it, and within one, themeVariables beat the top level.
+    """
     flowchart = site.get("flowchart")
     flowchart = flowchart if isinstance(flowchart, Mapping) else {}
     options: dict[str, object] = {
@@ -270,42 +290,45 @@ def _options(site: Mapping[str, Any], svg_id: str) -> dict[str, object]:
         "responsive": False,
         "autoDirection": False,
     }
-    family = variables.get("fontFamily", site.get("fontFamily"))
-    if isinstance(family, str):
+    scopes = [
+        scope
+        for layer in layers
+        for scope in (layer.get("themeVariables"), layer)
+        if isinstance(scope, Mapping)
+    ]
+    families = (scope.get("fontFamily") for scope in scopes)
+    if (family := next((f for f in families if isinstance(f, str)), None)) is not None:
         options["fontFamily"] = family
-    size = site.get("fontSize")
-    pixels = variables.get("fontSize")
-    if not isinstance(size, int | float) and isinstance(pixels, str):
-        parsed = _PIXELS.fullmatch(pixels)
-        size = float(parsed[1]) if parsed else None
-    if isinstance(size, int | float):
+    sizes = (_pixels(scope.get("fontSize")) for scope in scopes)
+    if (size := next((s for s in sizes if s is not None), None)) is not None:
         options["fontSize"] = size
     if isinstance(padding := flowchart.get("diagramPadding"), int | float):
         options["padding"] = padding
     return options
 
 
-def _icon_markup(pack: Mapping[str, Any], icon: str, *, brand: bool) -> str | None:
+def _pixels(size: object) -> float | None:
+    """A positive font size, given as a number or in CSS pixels; None for anything else."""
+    if isinstance(size, str) and (parsed := _PIXELS.fullmatch(size)):
+        size = float(parsed[1])
+    if isinstance(size, int | float) and not isinstance(size, bool) and 0 < size < math.inf:
+        return size
+    return None
+
+
+def _icon_markup(pack: Mapping[str, Any], icon: str, *, brand: bool) -> str:
     """Icon `icon` of Iconify pack `pack` as an SVG element, as Iconify builds it.
 
-    Aliases resolve to their parent, adding their flips and rotation; None for an alias chain
-    that ends nowhere. `brand` marks artwork with colours of its own, as opposed to artwork
-    drawn in `currentColor`.
+    Aliases resolve to their parent, adding their flips and rotation; loading checked that
+    `icon` resolves to artwork. `brand` marks artwork with colours of its own, as opposed to
+    artwork drawn in `currentColor`.
     """
     icons, aliases = pack["icons"], pack.get("aliases", {})
     chain: list[Mapping[str, Any]] = []
-    name: object = icon
-    while len(chain) <= len(aliases) and isinstance(name, str):
-        if isinstance(icons.get(name), dict):
-            chain += [icons[name], pack]
-            break
-        alias = aliases.get(name)
-        if not isinstance(alias, dict):
-            return None
-        chain.append(alias)
-        name = alias.get("parent")
-    else:
-        return None
+    while icon not in icons:
+        chain.append(aliases[icon])
+        icon = aliases[icon]["parent"]
+    chain += [icons[icon], pack]
 
     def first(key: str, default: float) -> Any:
         return next((item[key] for item in chain if key in item), default)
@@ -377,32 +400,121 @@ def _failure(result: Mapping[str, Any]) -> Diagnostic:
     return error("mermaid/render", message, line=line)
 
 
+def _blank(text: re.Match[str]) -> str:
+    """A quoted key as written; spaces for a comment or a quoted value, whose words are text."""
+    if text[0][0] != "#" and _COLON.match(text.string, text.end()):
+        return text[0]
+    return " " * len(text[0])
+
+
+def _children(text: str, start: int) -> tuple[list[tuple[str, int]], int]:
+    """The keys of the mapping valued at the key ending at `start`, and where that value ends.
+
+    Each key comes with the offset after it; keys nested deeper are left out.
+    """
+    children: list[tuple[str, int]] = []
+    if flow := _FLOW.match(text, start):
+        end, depth = flow.end(), 1
+        while depth and end < len(text):
+            depth += _NESTING.get(text[end], 0)
+            end += 1
+        depth, scanned = 0, flow.end()
+        for key in _KEY.finditer(text, flow.end() - 1, end):
+            depth += sum(_NESTING.get(c, 0) for c in text[scanned : key.start(1)])
+            scanned = key.start(1)
+            if depth == 0:
+                children.append((key[1], key.end()))
+        return children, end
+    stop = text.find("\n", start)
+    if stop < 0 or any(token[0] not in "&!" for token in text[start:stop].split()):
+        return children, start  # a scalar; only an anchor or a tag may precede a block mapping
+    head = text[text.rfind("\n", 0, start) + 1 : start]
+    indent, inner = len(head) - len(head.lstrip(" \t")), None
+    at = stop + 1
+    while at < len(text):
+        stop = text.find("\n", at)
+        stop = len(text) if stop < 0 else stop
+        row = text[at:stop]
+        if content := row.lstrip(" \t"):
+            depth = len(row) - len(content)
+            if depth <= indent:
+                break
+            inner = inner or depth
+            if depth == inner and (key := _BLOCK_KEY.match(text, at)):
+                children.append((key[1], key.end()))
+        at = stop + 1
+    return children, at
+
+
+def _line(source: str, offset: int) -> int:
+    return source.count("\n", 0, offset) + 1
+
+
 def _ignored(source: str, config: Mapping[str, object] | None) -> list[Diagnostic]:
-    """Warnings for the Mermaid-only settings in the source's config and the --config file."""
-    found: dict[str, int] = {}
+    """Warnings for the Mermaid-only settings in the source's config and the --config file.
+
+    Each line of the source that sets one is reported, so every line to change is named.
+    """
+    found: list[tuple[str, str, int]] = []
     for block in (*_FRONTMATTER.finditer(source), *_DIRECTIVE.finditer(source)):
-        for key in _MERMAID_ONLY.finditer(block[0]):
-            found.setdefault(key[1], source.count("\n", 0, block.start() + key.end()) + 1)
+        text = _TEXT.sub(_blank, block[0])
+        end = 0
+        for key in _KEY.finditer(text):
+            if key.start(1) < end:
+                continue  # a key of the themeVariables just scanned
+            if key[1] in _MERMAID_ONLY:
+                found.append((key[1], key[1], _line(source, block.start() + key.end())))
+            elif key[1] == "themeVariables":
+                children, end = _children(text, key.end())
+                for name, at in children:
+                    paths = (
+                        [(f"{name}.{inner}", a) for inner, a in _children(text, at)[0]]
+                        if name == "xyChart"
+                        else [(name, at)]
+                    )
+                    found += [
+                        (f"themeVariables.{path}", path, _line(source, block.start() + a))
+                        for path, a in paths
+                        if not _PALETTE.fullmatch(path)
+                    ]
     ignored = [
         warning(
             "mermaid/option-ignored",
             f"{key} is a Mermaid setting; Pele, the default renderer, draws without it",
             line=line,
             hint="add `%% renderer: mermaid` to render this source with Mermaid"
-            + (", or set fontFamily in the --config file" if key == "fontFamily" else ""),
+            + (f", or set {name} in the --config file" if name in _FONT else ""),
         )
-        for key, line in found.items()
+        for key, name, line in found
     ]
+    hint = "add `%% renderer: mermaid` to the sources that need it, or pass --renderer mermaid"
+    if config is None:
+        return ignored
     ignored += [
         warning(
             "mermaid/option-ignored",
             f"{key} in the --config file is a Mermaid setting; Pele draws without it",
-            hint="add `%% renderer: mermaid` to the sources that need it, or pass "
-            "--renderer mermaid",
+            hint=hint,
         )
         for key in ("layout", "look", "theme", "themeCSS")
-        if config is not None and key in config
+        if key in config
     ]
+    variables = config.get("themeVariables")
+    variables = variables if isinstance(variables, Mapping) else {}
+    chart = variables.get("xyChart")
+    paths = [key for key in variables if key != "xyChart"]
+    paths += [f"xyChart.{key}" for key in chart] if isinstance(chart, Mapping) else []
+    unread = sorted(path for path in paths if path not in _FONT and not _PALETTE.fullmatch(path))
+    if unread:
+        ignored.append(
+            warning(
+                "mermaid/option-ignored",
+                f"themeVariables {', '.join(unread)} in the --config file are Mermaid settings; "
+                "Pele reads only fontFamily, fontSize and the chart palettes: pie1-8, git0-7, "
+                "cScale0-8, venn1-8 and xyChart.plotColorPalette",
+                hint=hint,
+            )
+        )
     return ignored
 
 

@@ -73,7 +73,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         if args.watch:
             return _watch(args.sources, partial(_rerender, args, command, formats, render))
-        render = partial(render, warned_engines=set())
+        render = partial(render, warned=set())
         results = [_run(item, render, args) for item in plan]
     ok = all(result.ok for result in results)
     if args.json:
@@ -216,7 +216,8 @@ def _engine_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--monochrome-icons",
         action="store_true",
-        help="draw Mermaid label icons in the text colour instead of their own colours",
+        help="draw Mermaid label icons in the text colour instead of their own colours; under "
+        "Pele, icon shapes too",
     )
     parser.add_argument(
         "--font",

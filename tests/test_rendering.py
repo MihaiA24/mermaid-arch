@@ -199,6 +199,56 @@ def test_mermaid_html_labels_icons_and_determinism(browser_session, icons) -> No
 
 
 @pytest.mark.browser
+@pytest.mark.parametrize("preset", [None, "archify"])
+@pytest.mark.parametrize("scheme", ["light", "dark"])
+@pytest.mark.parametrize("html_labels", [True, False])
+def test_icon_and_image_node_labels_keep_the_canvas_background(
+    browser_session, icons, preset: str | None, scheme: str, html_labels: bool
+) -> None:
+    source = (
+        'flowchart LR\n a@{ icon: "test:account", label: "Person<br/>customer" }\n'
+        """ b@{ img: "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'/%3E", """
+        'label: "Store", w: 24, h: 24 }\n'
+        " a -->|request| b"
+    )
+    theme = "dark" if scheme == "dark" else None
+    result = render_mermaid(
+        browser_session, source, theme=theme, preset=preset, config={"htmlLabels": html_labels}
+    )
+    with browser_session.page({"/": f"<!doctype html>{result.svg}"}, color_scheme=scheme) as page:
+        if html_labels:
+            computed = "element => getComputedStyle(element).backgroundColor"
+            captions, edge = (".labelBkg", "p"), ".edgeLabel p"
+        else:
+            computed = "element => getComputedStyle(element).fill"
+            captions, edge = ("rect.background",), ".edgeLabel rect.background"
+        transparent = "rgba(0, 0, 0, 0)"
+        for shape in (".icon-shape", ".image-shape"):
+            for caption in captions:
+                assert page.locator(f"{shape} {caption}").evaluate(computed) == transparent
+        assert page.locator(edge).evaluate(computed) not in (transparent, "none")
+
+
+@pytest.mark.browser
+@pytest.mark.parametrize("frontmatter", [False, True])
+def test_user_css_beats_the_caption_background_reset(browser_session, icons, frontmatter) -> None:
+    css = ".icon-shape p { background-color: gold; }"
+    source = (
+        'flowchart LR\n a@{ icon: "test:account", label: "A" }\n'
+        """ b@{ img: "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'/%3E", """
+        'label: "B", w: 24, h: 24 }'
+    )
+    if frontmatter:
+        source = f'---\nconfig:\n  themeCSS: "{css}"\n---\n{source}'
+    config = {"htmlLabels": True} if frontmatter else {"htmlLabels": True, "themeCSS": css}
+    svg = render_mermaid(browser_session, source, config=config).svg
+    with browser_session.page({"/": f"<!doctype html>{svg}"}) as page:
+        computed = "element => getComputedStyle(element).backgroundColor"
+        assert page.locator(".icon-shape p").evaluate(computed) == "rgb(255, 215, 0)"
+        assert page.locator(".image-shape p").evaluate(computed) == "rgba(0, 0, 0, 0)"
+
+
+@pytest.mark.browser
 @pytest.mark.parametrize(
     "prefix", ["", "---\ntitle: Test\n---\n", '%%{init: {"theme":"dark"}}%%\n', "%% comment\n\n"]
 )

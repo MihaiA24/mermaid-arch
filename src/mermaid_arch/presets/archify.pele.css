@@ -77,15 +77,23 @@
 :root .pele-edge:is(.app, .sec, .data, .ext, .danger, .new, .later, .planned) {
   --edge-ink: var(--stroke);
 }
-:root .pele-edge > path:not(.pele-marker) {
-  stroke: var(--edge-ink, var(--arrow)) !important; stroke-width: 1.5px !important;
+:root .pele-edge { --edge-colour: var(--edge-ink, var(--arrow)); }
+:root .pele-edge:has(> path[stroke-width="2.5"]) {
+  --edge-colour: var(--edge-ink, var(--main)); --edge-width: 2.5px;
 }
-:root .pele-marker { fill: var(--edge-ink, var(--arrow)) !important; }
-:root .pele-edge > path[stroke-width="2.5"] {
-  stroke: var(--edge-ink, var(--main)) !important; stroke-width: 2.5px !important;
+/* A linkStyle of stroke:transparent or stroke:none hides an edge, and its head with it. */
+:root .pele-edge:not([style*="stroke:transparent" i], [style*="stroke:none" i])
+  > path:not(.pele-marker) {
+  stroke: var(--edge-colour) !important; stroke-width: var(--edge-width, 1.5px) !important;
 }
-:root .pele-edge:has(> path[stroke-width="2.5"]) > .pele-marker {
-  fill: var(--edge-ink, var(--main)) !important;
+/* Pele uses stroke="none" on solid heads, including heads with a literal edge colour. */
+:root .pele-marker[fill="var(--_l)"],
+:root .pele-marker[stroke="none"][fill]:not([fill="var(--_bg)"], [fill="none" i], [fill="transparent" i]) {
+  fill: var(--edge-colour, var(--arrow)) !important;
+}
+:root .pele-edge:not([style*="stroke:transparent" i], [style*="stroke:none" i])
+  > .pele-marker:not([stroke="none"]) {
+  stroke: var(--edge-colour) !important;
 }
 :root .pele-edge-label text { fill: var(--muted); }
 :root .pele-title { fill: var(--text); }

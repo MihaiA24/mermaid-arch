@@ -86,9 +86,9 @@ from its suffix; `--out-dir` retains source stems. Sources that would overwrite 
 are rejected. PNG renders at its natural diagram size with a default 2× scale, not a fixed
 800-pixel viewport. Its maximum side is 16,384 pixels; diagnostics suggest a lower scale.
 PDF is a single page at the diagram's natural size, not A4 pagination. SVG from a Mermaid
-source is written one element per line, so a checked-in file diffs by element. Under
-`--renderer mermaid`, CSS rules that match no element are dropped and path coordinates are
-rounded to three decimals, which roughly halves a small diagram's SVG.
+source is written one element per line, so a checked-in file diffs by element. CSS rules that
+match no element are dropped and coordinates are shortened, which keeps the SVG small and
+diff-friendly and roughly halves a small Mermaid-rendered SVG.
 
 A Markdown source is rendered block by block: each fenced `mermaid` or `d2` block becomes
 `<stem>-<n>.<format>`, numbered in file order, and its diagnostics carry the Markdown file's
@@ -101,12 +101,15 @@ A Mermaid source renders with one of two bundled renderers. [Pele](https://pele.
 default, reads Mermaid syntax and draws it with its own layout and look. Mermaid 12.3.0 renders
 a source that says `%% renderer: mermaid`, or every source under `--renderer mermaid`; the
 directive wins over the flag, as `%% renderer: pele` does the other way. Only Mermaid reads
-`theme`, `look`, `layout` (ELK), `themeVariables` and `themeCSS`: under Pele each one in the
-source's frontmatter or `%%{init}%%`, or in the `--config` file, is reported as
-`mermaid/option-ignored`, and `--theme` and `--dark-theme` as `options/ignored`. A source Pele
-cannot draw, such as ZenUML, fails as `mermaid/renderer-unsupported`; an unknown or second
-`%% renderer:` line fails as `mermaid/renderer`. Each hint names `%% renderer: mermaid`. The
-JSON receipt's `renderer` names the renderer that ran.
+`theme`, `look`, `layout` (ELK), `themeCSS` and most `themeVariables`. Pele reads the chart
+palettes (`pie1`–`pie8`, `git0`–`git7`, `cScale0`–`cScale8`, `venn1`–`venn8`,
+`xyChart.plotColorPalette`) and takes `fontFamily` and `fontSize` from the `--config` file
+alone. Under Pele each line that sets another in the source's frontmatter or `%%{init}%%`, and
+the ones in the `--config` file, are reported as `mermaid/option-ignored`, and `--theme` and
+`--dark-theme` as `options/ignored`. A source Pele cannot draw, such as ZenUML, fails as
+`mermaid/renderer-unsupported`. These hints name `%% renderer: mermaid`. An unknown or second
+`%% renderer:` line fails as `mermaid/renderer`. The JSON receipt's `renderer` names the
+renderer chosen for the source, and is `null` when its `%% renderer:` line is invalid.
 
 | Source | Layout | Outputs |
 | --- | --- | --- |
@@ -131,9 +134,10 @@ its hand-drawn look; a Mermaid source declares `look: handDrawn` in its frontmat
 Several Mermaid sources share one look through `--config FILE`: a Mermaid config in JSON, as
 for `mmdc -c`, that holds the theme, spacing and `themeCSS` once. It counts as frontmatter
 common to every source: a source's own frontmatter overrides it per key, and a `theme` in it
-pins the theme. Pele reads its spacing and its `fontFamily` and `fontSize` (or those of its
-`themeVariables`), and a source's frontmatter replaces whole top-level blocks of it: a
-frontmatter `flowchart:` block drops every `flowchart` setting of the file, so repeat them.
+pins the theme. Pele reads its spacing and its `fontFamily` and `fontSize`, where those of its
+`themeVariables` take precedence, and a source's frontmatter replaces whole top-level blocks
+of it: a frontmatter `flowchart:` block drops every `flowchart` setting of the file, so repeat
+them.
 In `themeCSS`, a source's or the file's, `:root` is the SVG itself, so the look can paint the
 canvas and declare CSS variables; a `class` given to a named edge is also put on the edge's
 path, so the same CSS colours arrows by role.
@@ -160,10 +164,11 @@ role colours with `%% legend: app Service | data Store` and one line under it wi
 `fas:fa-name` inside its text from a pack registered as `fas`, so `--icon-pack fas=mdi` puts
 `mdi:account` beside a title when the label says `fas:fa-account`. Without the flag, `fa` is
 Iconify's Font Awesome 4 pack and `fas`, `far` and `fab` are Font Awesome 6 solid, regular and
-brands. Label icons keep their own colours, as icon shapes do; `--monochrome-icons` draws them
-in the text colour, Mermaid's default. Under `--preset archify`, a single-colour icon takes its
-node's role colour, with or without the flag, and in dark mode a logo sits on a light chip;
-under Mermaid, a multicolour logo is black with the flag.
+brands. Label icons keep their own colours, as icon shapes do; `--monochrome-icons` draws label
+icons in the text colour, Mermaid's default, and under Pele icon shapes too. Under
+`--preset archify`, a single-colour icon takes its node's role colour, with or without the
+flag, and in dark mode a logo sits on a light chip; under Mermaid, a multicolour logo is black
+with the flag.
 
 Text is laid out with the fonts installed on the rendering machine. `--font FILE`, once per
 weight or style, lays it out with that TTF, OTF, WOFF or WOFF2 file instead, and embeds a
@@ -188,8 +193,8 @@ failure leaves its previous outputs untouched; other sources in the batch still 
 files are staged beside their destinations and each replacement is atomic. Several files are
 not a filesystem transaction: an I/O failure during replacement can leave a partially updated
 set. Exit codes: `0` success (warnings allowed), `1` rendering failure, `2` invalid invocation.
-In a batch, an `options/ignored` warning appears once per engine, on the first source that
-could be read; `--watch` repeats it on every rebuild.
+In a batch, each `options/ignored` warning appears once, on the first source it applies to;
+`--watch` repeats it on every rebuild.
 
 On one machine a source renders to the same bytes every time: Pele draws deterministically,
 Mermaid's random ids are seeded and PDFs carry no timestamps. `render --verify` relies on that:
@@ -240,6 +245,8 @@ Chromium.
 
 ### Known limitations
 
+Explicit `classDef` and `style` colours stay as written in dark mode, under both renderers.
+
 Under Mermaid, `--preset archify` styles flowcharts and sequence diagrams fully, and state
 diagrams except the `<<choice>>` diamond. In class, ER, requirement, mindmap, kanban and block
 diagrams, some parts such as dividers keep the theme's colours.
@@ -262,13 +269,14 @@ Issue [#2](https://github.com/MihaiA24/mermaid-arch/issues/2) tracks these gaps:
 
 Pele, the default renderer, differs from Mermaid here:
 
-- ELK layout, `look`, themes, `themeVariables` and `themeCSS` need `%% renderer: mermaid`;
-  Pele reports them as `mermaid/option-ignored` and draws without them.
+- ELK layout, `look`, themes, `themeCSS` and the `themeVariables` other than the chart
+  palettes need `%% renderer: mermaid`; Pele reports them as `mermaid/option-ignored` and draws
+  without them. It takes `fontFamily` and `fontSize` from the `--config` file alone.
 - A source's frontmatter replaces whole top-level blocks of the `--config` file, not single
   keys.
 - A wide logo is letterboxed into Pele's square icon box.
-- In dark mode, an edge over a node or subgraph that classDef or `style` colours light gets a
-  dark outline. Those colours stay light in dark mode, under Mermaid too.
+- An edge that crosses a node or subgraph coloured by `classDef` or `style` gets an outline in
+  the canvas colour, so it stays visible over a contrasting fill.
 
 ## Install the skill
 

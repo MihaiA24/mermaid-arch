@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -7,6 +8,7 @@ import pytest
 from test_rendering import EVERY_TYPE, _font
 
 from mermaid_arch.browser import BrowserSession
+from mermaid_arch.cli import main
 from mermaid_arch.models import DiagramError, RenderOptions, Source
 from mermaid_arch.pele import pele_dark, render_pele, renderer_for
 from mermaid_arch.pipeline import render_source
@@ -63,6 +65,50 @@ def test_theme_flags_are_disclosed_under_pele(browser_session, tmp_path: Path) -
 
 
 @pytest.mark.browser
+@pytest.mark.parametrize(
+    ("directive", "flag", "ignored"),
+    [("%% renderer: mermaid\n", "pele", []), ("%% renderer: pele\n", "mermaid", ["--theme"])],
+)
+def test_theme_flag_is_disclosed_by_the_renderer_that_runs(
+    browser_session, tmp_path: Path, directive: str, flag: str, ignored: list[str]
+) -> None:
+    source = Source(tmp_path / "diagram.mmd", text=directive + "flowchart TB\n a --> b")
+    options = RenderOptions(theme="forest", renderer=flag)
+    result = render_source(source, {}, options, browser_session)
+    assert result.ok, result.diagnostics
+    assert [d.message.split()[0] for d in result.diagnostics] == ignored
+
+
+@pytest.mark.browser
+def test_batch_discloses_each_ignored_option_once(in_own_thread, tmp_path: Path, capsys) -> None:
+    paths = []
+    for name, directive in [("a", ""), ("b", "%% renderer: mermaid\n"), ("c", ""), ("d", "")]:
+        path = tmp_path / f"{name}.mmd"
+        path.write_text(directive + "flowchart TB\n x --> y")
+        paths.append(str(path))
+    arguments = ["render", *paths, "--dark-theme", "dark", "--pad", "4", "--json"]
+    assert in_own_thread(main, arguments) == 0
+    results = json.loads(capsys.readouterr().out)["results"]
+    messages = [[d["message"] for d in result["diagnostics"]] for result in results]
+    assert [[m.split()[0] for m in found] for found in messages] == [
+        ["--pad", "--dark-theme"],
+        ["--dark-theme"],
+        [],
+        [],
+    ]
+    assert "Pele" in messages[0][1]
+    assert "no html output" in messages[1][0]
+
+
+def test_bad_renderer_directive_runs_no_renderer(tmp_path: Path) -> None:
+    source = Source(tmp_path / "diagram.mmd", text="flowchart TB\n %% renderer: dagre\n a")
+    with BrowserSession() as session:
+        result = render_source(source, {}, RenderOptions(theme="forest"), session)
+    assert [d.code for d in result.diagnostics] == ["mermaid/renderer"]
+    assert result.to_json()["renderer"] is None
+
+
+@pytest.mark.browser
 def test_mermaid_only_settings_are_disclosed_but_not_the_presets(browser_session) -> None:
     source = (
         "---\nconfig:\n  theme: forest\n  look: handDrawn\n---\n"
@@ -76,6 +122,47 @@ def test_mermaid_only_settings_are_disclosed_but_not_the_presets(browser_session
         ("mermaid/option-ignored", None, "theme"),
     ]
     assert all("%% renderer: mermaid" in d.hint for d in result.warnings)
+
+
+@pytest.mark.browser
+def test_each_line_setting_a_mermaid_only_key_is_disclosed(browser_session) -> None:
+    source = (
+        '---\ntitle: "a \\" theme: x"  # theme: forest\nconfig:\n  theme: forest\n'
+        '  themeVariables: &shared\n    pie1: "#f00"\n    primaryColor: "#0f0"  # fontFamily: x\n'
+        "---\n"
+        '%%{init: {"theme": "dark", "themeVariables":\n  {"git0": "red", "lineColor": "#000", '
+        '"xyChart": {"plotColorPalette": "#f00", "titleColor": "red"}}}}%%\nflowchart TB\n a --> b'
+    )
+    variables = {
+        "fontSize": "16px",
+        "primaryColor": "#fff",
+        "lineColor": "#000",
+        "pie1": "#f00",
+        "xyChart": {"plotColorPalette": "#f00", "titleColor": "red"},
+    }
+    result = render_pele(browser_session, source, config={"themeVariables": variables})
+    assert [(d.line, d.message.split()[0]) for d in result.warnings] == [
+        (4, "theme"),
+        (7, "themeVariables.primaryColor"),
+        (9, "theme"),
+        (10, "themeVariables.lineColor"),
+        (10, "themeVariables.xyChart.titleColor"),
+        (None, "themeVariables"),
+    ]
+    message = result.warnings[-1].message
+    assert "lineColor, primaryColor, xyChart.titleColor in the --config file" in message
+
+
+@pytest.mark.browser
+def test_config_font_size_beats_the_presets_and_must_be_positive(browser_session) -> None:
+    def box(config: dict) -> str | None:
+        source = "flowchart TB\n a[Hello]"
+        svg = render_pele(browser_session, source, preset="archify", config=config).svg
+        return ET.fromstring(svg).get("viewBox")
+
+    variables = {"themeVariables": {"fontSize": "24px"}}  # archify sets 14 at both levels
+    assert box(variables) == box({"fontSize": 24}) == box({"fontSize": 12, **variables})
+    assert box(variables) != box({}) == box({"fontSize": 0}) == box({"fontSize": "9" * 310})
 
 
 @pytest.mark.browser
@@ -105,6 +192,22 @@ def test_unknown_icon_is_rejected_before_pele_runs(icons) -> None:
     [diagnostic] = caught.value.diagnostics
     assert (diagnostic.code, diagnostic.line) == ("mermaid/icon-unknown", 2)
     assert "fas:fa-account" in diagnostic.hint
+
+
+@pytest.mark.browser
+def test_only_a_drawn_icon_without_artwork_fails(browser_session, icons, tmp_path: Path) -> None:
+    path = tmp_path / "icons" / "test.json"
+    pack = json.loads(path.read_text())
+    pack["icons"]["hollow"] = {"width": 24}
+    pack["aliases"]["shell"] = {"parent": "hollow"}
+    path.write_text(json.dumps(pack))
+    drawn = 'flowchart TB\n a@{ icon: "test:account", label: "A" }'
+    assert "pele-icon" in render_pele(browser_session, drawn).svg
+    with pytest.raises(DiagramError) as caught:
+        render_pele(browser_session, drawn + '\n b@{ icon: "test:shell", label: "B" }')
+    [diagnostic] = caught.value.diagnostics
+    assert (diagnostic.code, diagnostic.line) == ("mermaid/icon-unknown", 3)
+    assert "no artwork" in diagnostic.message
 
 
 @pytest.mark.browser
@@ -324,3 +427,77 @@ def test_render_is_the_same_whatever_rendered_before(
     first = sweep(renders)
     second = sweep(reversed(renders))
     assert [name for name in renders if first[name] != second[name]] == []
+
+
+@pytest.mark.browser
+@pytest.mark.parametrize(
+    ("scheme", "canvas", "ink"),
+    [
+        ("light", "rgb(248, 250, 252)", "rgb(100, 116, 139)"),
+        ("dark", "rgb(15, 23, 42)", "rgb(148, 163, 184)"),
+    ],
+)
+def test_archify_er_optionality_markers_stay_hollow(browser_session, scheme, canvas, ink) -> None:
+    source = (
+        "erDiagram\n subgraph S\n A |o--o{ B : has\n end\n style S fill:#fff\n C |o--o{ D : has"
+    )
+    svg = render_pele(browser_session, source, preset="archify").svg
+    with browser_session.page({"/": "<!doctype html>" + svg}, color_scheme=scheme) as page:
+        paint = page.locator(".pele-marker").evaluate_all("""markers => markers.map(marker => {
+            const {fill, stroke} = getComputedStyle(marker);
+            return [marker.localName, fill, stroke];
+        })""")
+    open_path = ["path", "none", ink]
+    styled = [open_path, ["circle", "rgb(255, 255, 255)", ink]]
+    unstyled = [open_path, ["circle", canvas, ink]]
+    assert paint == styled * 2 + unstyled * 2
+
+
+@pytest.mark.browser
+@pytest.mark.parametrize(
+    ("scheme", "role", "main"),
+    [
+        ("light", "rgb(109, 40, 217)", "rgb(37, 99, 235)"),
+        ("dark", "rgb(196, 181, 253)", "rgb(147, 197, 253)"),
+    ],
+)
+def test_archify_named_edge_roles_colour_paths_and_markers(
+    browser_session, scheme, role, main
+) -> None:
+    source = (
+        "flowchart LR\n a round@--o b\n b cross@--x c\n"
+        " subgraph S\n c point@--> d\n end\n style S fill:#fff\n d wide@==> e\n"
+        " class round,cross,point data"
+    )
+    svg = render_pele(browser_session, source, preset="archify").svg
+    with browser_session.page({"/": "<!doctype html>" + svg}, color_scheme=scheme) as page:
+        paint = page.locator(".pele-edge").evaluate_all("""edges => Object.fromEntries(
+            edges.map(edge => {
+                const path = getComputedStyle(edge.querySelector('path:not(.pele-marker)'));
+                const marker = getComputedStyle(edge.querySelector('.pele-marker'));
+                return [edge.dataset.id, [path.stroke, marker.fill, marker.stroke]];
+            }))""")
+    assert paint == {
+        "round": [role, role, "none"],
+        "cross": [role, "none", role],
+        "point": [role, role, "none"],
+        "wide": [main, main, "none"],
+    }
+
+
+@pytest.mark.browser
+@pytest.mark.parametrize("hidden", ["stroke:transparent", "stroke:NONE"])
+def test_archify_keeps_a_hidden_edge_hidden(browser_session, hidden: str) -> None:
+    source = f"flowchart LR\n a --> b\n b --> c\n linkStyle 0 {hidden}"
+    svg = render_pele(browser_session, source, preset="archify").svg
+    with browser_session.page({"/": "<!doctype html>" + svg}) as page:
+        paint = page.locator(".pele-edge").evaluate_all("""edges => edges.map(edge => {
+            const path = getComputedStyle(edge.querySelector('path:not(.pele-marker)'));
+            const marker = getComputedStyle(edge.querySelector('.pele-marker'));
+            return [path.stroke, marker.fill];
+        })""")
+    invisible = ("none", "rgba(0, 0, 0, 0)")
+    assert [[value in invisible for value in edge] for edge in paint] == [
+        [True, True],
+        [False, False],
+    ]
