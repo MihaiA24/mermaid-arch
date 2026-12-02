@@ -159,4 +159,4 @@ def test_pele_outputs_verify_whatever_rendered_between(
     other = Source(tmp_path / "other.mmd", text="%% renderer: mermaid\nsequenceDiagram\n A->>B: hi")
     assert render_source(other, {}, RenderOptions(), browser_session).ok
     result = render_source(source, targets, options, browser_session, verify=True)
-    assert [d.code for d in result.diagnostics] == []
+    assert [d.message for d in result.diagnostics] == []
