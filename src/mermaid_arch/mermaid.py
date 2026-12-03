@@ -87,132 +87,47 @@ _ELEMENT_BREAK = re.compile(r"(<(foreignObject|text)\b.*?</\2(?=>))|>(?=<)", re.
 _HTML = """<!doctype html><html><head><meta charset="utf-8"><style>{faces}</style></head>
 <body><div id="container"></div></body></html>"""
 _FONT_TAG = "data-mermaid-arch-font"
-_RENDER = r"""args => {
-  // Start the render after this call returns, so that Python can wait for it with a deadline
-  // that holds even while a layout never yields the main thread.
-  setTimeout(async () => { window.mermaidArchResult = await render(args); }, 0);
+# Page-script steps the Mermaid and Pele renderers share; each script closes over them.
+_JS_HELPERS = r"""
+  // gitGraph commit ids and some layouts draw on Math.random: seed it for repeatable output.
+  function seedRandom() {
+    let seed = 1;
+    Math.random = () => {
+      seed = (seed + 0x6d2b79f5) | 0;
+      let t = Math.imul(seed ^ (seed >>> 15), seed | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
 
-  async function render({source, id, theme, themes, site, presetCSS, packs, fontTag, brandIcons,
-                         legend}) {
-    try {
-      // gitGraph commit ids and some layouts draw on Math.random: seed it for repeatable output.
-      let seed = 1;
-      Math.random = () => {
-        seed = (seed + 0x6d2b79f5) | 0;
-        let t = Math.imul(seed ^ (seed >>> 15), seed | 1);
-        t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-      };
-      // The shared --config file overrides the defaults above it, never the settings below it.
-      const config = {
-        handDrawnSeed: 1, layout: 'dagre', ...site,
-        startOnLoad: false, securityLevel: 'strict', suppressErrorRendering: true,
-        deterministicIds: true, deterministicIDSeed: 'mermaid-arch'
-      };
-      if (theme !== null && site.theme === undefined) config.theme = theme;
-      // initialize() swaps an unknown theme for the default, so check the name asked for;
-      // a theme from frontmatter or a directive reaches the config unchecked.
-      const requested = config.theme ?? 'default';
-      mermaid.initialize(config);
-      mermaid.registerIconPacks(packs.map(name => ({
-        name, loader: () => fetch('/icons/' + name + '.json').then(r => r.json())
-      })));
-      // Mermaid measures labels as it lays them out: --font faces must be loaded before that.
-      await Promise.all([...document.fonts].map(face => face.load()));
-      const parsed = await mermaid.parse(source);
-      const named = parsed.config?.theme ?? requested;
-      if (!themes.includes(named)) return {ok: false, theme: String(named)};
-      const effective = mermaid.mermaidAPI.getConfig();
-      const layout = effective.layout;
-      // Frontmatter can replace the requested theme, but initialize() has already expanded
-      // that theme's palette. Reinitialize from the effective theme to avoid mixed palettes.
-      let changed = effective.theme !== (config.theme || 'default');
-      if (changed) config.theme = effective.theme;
-      // Frontmatter themeCSS replaces the shared CSS. Put the preset's back under it, and mark
-      // the key secure so the render does not replace the merged CSS again.
-      if (presetCSS !== null && effective.themeCSS !== config.themeCSS) {
-        config.themeCSS = presetCSS + '\n' + effective.themeCSS;
-        config.secure = [...effective.secure, 'themeCSS'];
-        changed = true;
-      }
-      if (changed) mermaid.initialize(config);
-      const {svg} = await mermaid.render(id, source);
-      const container = document.getElementById('container');
-      container.innerHTML = svg;
-      const root = container.querySelector(':scope > svg');
-      if (!root || root.querySelector('.error-icon, .error-text')) {
-        return {ok: false, message: 'Mermaid returned an error graphic'};
-      }
-      // Over maxTextSize, render() draws a placeholder where parse() raised nothing. Mermaid
-      // measures the source without frontmatter, directives and comments, which only shortens
-      // it: a source within the limit is never swapped, whatever its labels say.
-      const limit = effective.maxTextSize ?? 50000;
-      const labels = [...root.querySelectorAll('.node')].map(node => node.textContent);
-      if (source.length > limit && labels.join() === 'Maximum text size in diagram exceeded') {
-        return {ok: false, limit};
-      }
-      // Iconify randomizes gradient/clip IDs independently of Mermaid's deterministic seed.
-      // Use stable diagram-scoped IDs so inlined diagrams cannot share paint servers.
-      const ids = new Map([...root.querySelectorAll('[id^="IconifyId"]')]
-        .map((element, index) => [element.id, `${root.id}_iconify-${index}`]));
-      const canonical = value => value.replace(/IconifyId[0-9a-zA-Z_-]+/g, k => ids.get(k) || k);
-      for (const element of root.querySelectorAll('*')) {
-        for (const attribute of [...element.attributes]) {
-          const value = canonical(attribute.value);
-          if (value !== attribute.value) attribute.value = value;
-        }
-        // Mermaid nests themeCSS under the root's id, which leaves `:root` matching nothing.
-        // Point it at the root, so a theme can paint the canvas and declare variables there.
-        if (element.localName === 'style') {
-          element.textContent = canonical(element.textContent)
-            .replaceAll(`#${id} :root`, `#${id}`);
-        }
-      }
-      // Mermaid applies a classDef to a named edge but leaves the class name off its path;
-      // with the name there, shared CSS can colour edges by role.
-      const diagram = await mermaid.mermaidAPI.getDiagramFromText(source);
-      for (const edge of diagram.db.getEdges?.() ?? []) {
-        if (!edge.id || !edge.classes?.length) continue;
-        const path = root.querySelector(`path[data-edge="true"][data-id="${CSS.escape(edge.id)}"]`);
-        if (path) path.classList.add(...edge.classes);
-      }
-      if (brandIcons) keepIconColours(root);
+  // The mounted SVG serialized, the text it draws, and which --font faces drew that text.
+  async function finish(root, fontTag) {
+    const text = [...root.querySelectorAll('text, foreignObject')]
+      .map(element => element.textContent).join('');
+    const svg = new XMLSerializer().serializeToString(root);
+    const sheet = document.head.querySelector('style');
+    let usedFaces = [];
+    if (sheet.textContent) {
+      // Reset the eagerly loaded faces so only this SVG's layout can load them again.
+      const previous = new Set(document.fonts);
+      sheet.textContent = sheet.textContent;
+      const supplied = [...document.fonts].filter(face => !previous.has(face));
       await document.fonts.ready;
-      const unusedRoles = legend ? addLegend(root, legend) : [];
-      pruneStyles(root);
-      roundNumbers(root);
-      const text = [...root.querySelectorAll('text, foreignObject')]
-        .map(element => element.textContent).join('');
-      const serialized = new XMLSerializer().serializeToString(root);
-      const sheet = document.head.querySelector('style');
-      let usedFaces = [];
-      if (sheet.textContent) {
-        // Reset the eagerly loaded faces so only this SVG's layout can load them again.
-        const previous = new Set(document.fonts);
-        sheet.textContent = sheet.textContent;
-        const supplied = [...document.fonts].filter(face => !previous.has(face));
-        await document.fonts.ready;
-        usedFaces = supplied.map(face => face.status === 'loaded');
-      }
-      // Mark one text element per font stack, after serializing: Python asks Chromium which
-      // installed fonts drew each one.
-      const stacks = new Set();
-      for (const element of root.querySelectorAll('text, text *, foreignObject *')) {
-        const family = getComputedStyle(element).fontFamily;
-        const text = [...element.childNodes]
-          .some(node => node.nodeType === Node.TEXT_NODE && node.data.trim());
-        if (text && !stacks.has(family)) {
-          stacks.add(family);
-          element.setAttribute(fontTag, '');
-        }
-      }
-      return {
-        ok: true, svg: serialized, layout, themeCSS: effective.themeCSS ?? null,
-        unusedRoles, text, stacks: [...stacks], usedFaces
-      };
-    } catch (e) {
-      return {ok: false, message: String(e.message || e), line: e.hash?.loc?.first_line};
+      usedFaces = supplied.map(face => face.status === 'loaded');
     }
+    // Mark one text element per font stack, after serializing: Python asks Chromium which
+    // installed fonts drew each one.
+    const stacks = new Set();
+    for (const element of root.querySelectorAll('text, text *, foreignObject *')) {
+      const family = getComputedStyle(element).fontFamily;
+      const drawn = [...element.childNodes]
+        .some(node => node.nodeType === Node.TEXT_NODE && node.data.trim());
+      if (drawn && !stacks.has(family)) {
+        stacks.add(family);
+        element.setAttribute(fontTag, '');
+      }
+    }
+    return {svg, text, stacks: [...stacks], usedFaces};
   }
 
   // Mermaid's `.node circle, .node rect…` and neo `.node path` rules repaint label-icon
@@ -242,7 +157,8 @@ _RENDER = r"""args => {
     const shapes = 'rect, path, polygon, circle, ellipse';
     const samples = items.map(([role]) => {
       const selector = '.' + CSS.escape(role);
-      const styled = root.querySelector('.node' + selector) ?? root.querySelector(selector);
+      const styled = root.querySelector('.node' + selector)
+        ?? root.querySelector('.pele-node' + selector) ?? root.querySelector(selector);
       return styled?.matches(shapes) ? styled : styled?.querySelector(shapes) ?? null;
     });
     const unused = items.filter((_, index) => !samples[index]).map(([role]) => role);
@@ -377,7 +293,113 @@ _RENDER = r"""args => {
       }
     }
   }
-}"""
+"""
+_RENDER = (
+    r"""args => {
+  // Start the render after this call returns, so that Python can wait for it with a deadline
+  // that holds even while a layout never yields the main thread.
+  setTimeout(async () => { window.mermaidArchResult = await render(args); }, 0);
+
+  async function render({source, id, theme, themes, site, presetCSS, packs, fontTag, brandIcons,
+                         legend}) {
+    try {
+      seedRandom();
+      // Mermaid reuses edge-label backgrounds on icon and image captions. Clearing them at the
+      // head of themeCSS puts these rules after Mermaid's own and before the user's, which win.
+      const captions = '.icon-shape p, .image-shape p, .icon-shape .labelBkg, '
+        + '.image-shape .labelBkg { background-color: transparent; }\n'
+        + '.icon-shape .label rect, .image-shape .label rect { fill: transparent; }\n';
+      // The shared --config file overrides the defaults above it, never the settings below it.
+      const config = {
+        handDrawnSeed: 1, layout: 'dagre', ...site, themeCSS: captions + (site.themeCSS ?? ''),
+        startOnLoad: false, securityLevel: 'strict', suppressErrorRendering: true,
+        deterministicIds: true, deterministicIDSeed: 'mermaid-arch'
+      };
+      if (theme !== null && site.theme === undefined) config.theme = theme;
+      // initialize() swaps an unknown theme for the default, so check the name asked for;
+      // a theme from frontmatter or a directive reaches the config unchecked.
+      const requested = config.theme ?? 'default';
+      mermaid.initialize(config);
+      mermaid.registerIconPacks(packs.map(name => ({
+        name, loader: () => fetch('/icons/' + name + '.json').then(r => r.json())
+      })));
+      // Mermaid measures labels as it lays them out: --font faces must be loaded before that.
+      await Promise.all([...document.fonts].map(face => face.load()));
+      const parsed = await mermaid.parse(source);
+      const named = parsed.config?.theme ?? requested;
+      if (!themes.includes(named)) return {ok: false, theme: String(named)};
+      const effective = mermaid.mermaidAPI.getConfig();
+      const layout = effective.layout;
+      // Frontmatter can replace the requested theme, but initialize() has already expanded
+      // that theme's palette. Reinitialize from the effective theme to avoid mixed palettes.
+      let changed = effective.theme !== (config.theme || 'default');
+      if (changed) config.theme = effective.theme;
+      // Frontmatter themeCSS replaces the shared CSS. Put the caption rules and the preset's CSS
+      // back under it, and mark the key secure so the render does not replace the merged CSS.
+      const replacedCSS = effective.themeCSS !== config.themeCSS;
+      if (replacedCSS) {
+        config.themeCSS = captions + (presetCSS ?? '') + '\n' + effective.themeCSS;
+        config.secure = [...effective.secure, 'themeCSS'];
+        changed = true;
+      }
+      if (changed) mermaid.initialize(config);
+      const {svg} = await mermaid.render(id, source);
+      const container = document.getElementById('container');
+      container.innerHTML = svg;
+      const root = container.querySelector(':scope > svg');
+      if (!root || root.querySelector('.error-icon, .error-text')) {
+        return {ok: false, message: 'Mermaid returned an error graphic'};
+      }
+      // Over maxTextSize, render() draws a placeholder where parse() raised nothing. Mermaid
+      // measures the source without frontmatter, directives and comments, which only shortens
+      // it: a source within the limit is never swapped, whatever its labels say.
+      const limit = effective.maxTextSize ?? 50000;
+      const labels = [...root.querySelectorAll('.node')].map(node => node.textContent);
+      if (source.length > limit && labels.join() === 'Maximum text size in diagram exceeded') {
+        return {ok: false, limit};
+      }
+      // Iconify randomizes gradient/clip IDs independently of Mermaid's deterministic seed.
+      // Use stable diagram-scoped IDs so inlined diagrams cannot share paint servers.
+      const ids = new Map([...root.querySelectorAll('[id^="IconifyId"]')]
+        .map((element, index) => [element.id, `${root.id}_iconify-${index}`]));
+      const canonical = value => value.replace(/IconifyId[0-9a-zA-Z_-]+/g, k => ids.get(k) || k);
+      for (const element of root.querySelectorAll('*')) {
+        for (const attribute of [...element.attributes]) {
+          const value = canonical(attribute.value);
+          if (value !== attribute.value) attribute.value = value;
+        }
+        // Mermaid nests themeCSS under the root's id, which leaves `:root` matching nothing.
+        // Point it at the root, so a theme can paint the canvas and declare variables there.
+        if (element.localName === 'style') {
+          element.textContent = canonical(element.textContent)
+            .replaceAll(`#${id} :root`, `#${id}`);
+        }
+      }
+      // Mermaid applies a classDef to a named edge but leaves the class name off its path;
+      // with the name there, shared CSS can colour edges by role.
+      const diagram = await mermaid.mermaidAPI.getDiagramFromText(source);
+      for (const edge of diagram.db.getEdges?.() ?? []) {
+        if (!edge.id || !edge.classes?.length) continue;
+        const path = root.querySelector(`path[data-edge="true"][data-id="${CSS.escape(edge.id)}"]`);
+        if (path) path.classList.add(...edge.classes);
+      }
+      if (brandIcons) keepIconColours(root);
+      await document.fonts.ready;
+      const unusedRoles = legend ? addLegend(root, legend) : [];
+      pruneStyles(root);
+      roundNumbers(root);
+      return {
+        ok: true, layout, replacedCSS, unusedRoles,
+        ...(await finish(root, fontTag))
+      };
+    } catch (e) {
+      return {ok: false, message: String(e.message || e), line: e.hash?.loc?.first_line};
+    }
+  }
+"""
+    + _JS_HELPERS
+    + "}"
+)
 
 
 def icon_cache_dir() -> Path:
@@ -412,72 +434,12 @@ def render_mermaid(
     base = load_preset(preset) if preset else {}
     site = merge_config(base, config or {})
     legend, legend_line = _legend(source)
-    served = {**FONT_AWESOME_PACKS, **(icon_packs or {})}
-    references: dict[str, list[tuple[str, str, int]]] = {}
-    shape_data = [match.span() for match in _SHAPE_DATA.finditer(source)]
-    quoted = [q.span() for a, b in shape_data for q in _QUOTED.finditer(source, a, b)]
-    end = 0
-    for number, line in enumerate(source.splitlines(keepends=True), 1):
-        start, end = end, end + len(line)
-        if line.lstrip().startswith("%%"):
-            continue
-        for match in _ICON.finditer(line):
-            at = start + match.start()
-            if match["shape"] and (
-                not any(a < at < b for a, b in shape_data) or any(a < at < b for a, b in quoted)
-            ):
-                continue  # `, icon: x:y` in label text is words
-            written = match["shape"] or match["arch"] or match["label"]
-            name, icon = written.split(":", 1)
-            if match["label"]:
-                icon = icon.removeprefix("fa-")
-            references.setdefault(name, []).append((written, icon, number))
-
-    problems: list[Diagnostic] = []
-    routes: dict[str, bytes | str | Path] = {}
-    faces: list[tuple[Path, bytes, str, str, str]] = []
-    declared: list[str] = []
-    for path in font_files:
-        try:
-            data, face = read_font(path)
-        except ValueError as exc:
-            problems.append(error("mermaid/font-unreadable", f"cannot read {path}: {exc}"))
-            continue
-        url = f"/fonts/{len(faces)}{path.suffix.lower()}"
-        routes[url] = data
-        declared.append(_font_face(*face, f'src:url("{url}")'))
-        faces.append((path, data, *face))
-    routes["/"] = _HTML.format(faces="".join(declared))
-    modified: dict[str, int | None] = {}
+    references = _icon_references(source)
+    packs, routes, faces, modified = _assets(references, icon_packs, font_files)
     for name, uses in references.items():
-        spec = served.get(name, name)
-        try:
-            path, pack = _icon_pack(spec)
-        except DiagramError as exc:
-            problems.extend(
-                error(d.code, d.message, line=uses[0][2], hint=d.hint) for d in exc.diagnostics
-            )
-            continue
-        names = set(pack.get("icons", {})) | set(pack.get("aliases", {}))
-        for written, icon, line in uses:
-            if icon not in names:
-                close = difflib.get_close_matches(icon, sorted(names), n=3)
-                stem = written[: len(written) - len(icon)]
-                hint = (
-                    "try " + ", ".join(stem + candidate for candidate in close)
-                    if close
-                    else f"choose an icon listed in {path}"
-                )
-                problems.append(
-                    error("mermaid/icon-unknown", f"unknown icon {written}", line=line, hint=hint)
-                )
         # Only the icons drawn: a whole pack is megabytes for Chromium to fetch and parse.
         used = {icon for _, icon, _ in uses}
-        routes[f"/icons/{name}.json"] = json.dumps(_subset(pack, used))
-        stamp = pack.get("lastModified")
-        modified[spec] = stamp if isinstance(stamp, int) else None
-    if problems:
-        raise DiagramError(*problems)
+        routes[f"/icons/{name}.json"] = json.dumps(_subset(packs[name], used))
 
     # A new document per render: Mermaid keeps id counters in module state that page code cannot
     # reset, so in a reused one a diagram's ids would depend on what rendered before it.
@@ -559,7 +521,7 @@ def render_mermaid(
             )
         )
     css_line = _theme_css_line(source)
-    if css_line is not None and result["themeCSS"] == site.get("themeCSS"):
+    if css_line is not None and not result["replacedCSS"]:
         diagnostics.append(
             warning(
                 "mermaid/theme-css-dropped",
@@ -569,15 +531,145 @@ def render_mermaid(
                 "write `.a > .b` as `.a .b`, or move the CSS into the --config file",
             )
         )
-    for role in result["unusedRoles"]:
-        diagnostics.append(
-            warning(
-                "mermaid/legend-role-unused",
-                f"the legend lists role {role!r}, but no element has that class",
-                line=legend_line,
-                hint=f"give a node the role with `class ID {role}`, or drop it from the legend",
+    diagnostics += _unused_roles(result["unusedRoles"], legend_line)
+    svg = _finish_svg(result, faces, diagnostics)
+    return SvgResult(svg, tuple(diagnostics), modified, fonts)
+
+
+def _icon_references(source: str) -> dict[str, list[tuple[str, str, int]]]:
+    """The icons `source` draws, per pack name: as written, the icon's name, and the line."""
+    references: dict[str, list[tuple[str, str, int]]] = {}
+    shape_data = [match.span() for match in _SHAPE_DATA.finditer(source)]
+    quoted = [q.span() for a, b in shape_data for q in _QUOTED.finditer(source, a, b)]
+    end = 0
+    for number, line in enumerate(source.splitlines(keepends=True), 1):
+        start, end = end, end + len(line)
+        if line.lstrip().startswith("%%"):
+            continue
+        for match in _ICON.finditer(line):
+            at = start + match.start()
+            if match["shape"] and (
+                not any(a < at < b for a, b in shape_data) or any(a < at < b for a, b in quoted)
+            ):
+                continue  # `, icon: x:y` in label text is words
+            written = match["shape"] or match["arch"] or match["label"]
+            name, icon = written.split(":", 1)
+            if match["label"]:
+                icon = icon.removeprefix("fa-")
+            references.setdefault(name, []).append((written, icon, number))
+    return references
+
+
+def _assets(
+    references: Mapping[str, Sequence[tuple[str, str, int]]],
+    icon_packs: Mapping[str, str] | None,
+    font_files: Sequence[Path],
+) -> tuple[
+    dict[str, dict[str, Any]],
+    dict[str, bytes | str | Path],
+    list[tuple[Path, bytes, str, str, str]],
+    dict[str, int | None],
+]:
+    """Load what a render page needs, raising every problem found at once.
+
+    Returns the Iconify pack serving each referenced pack name, the page's routes (the page
+    and its --font files), each font's path, bytes, family, weight and style, and the
+    `lastModified` stamp of each pack spec drawn from.
+    """
+    served = {**FONT_AWESOME_PACKS, **(icon_packs or {})}
+    problems: list[Diagnostic] = []
+    routes: dict[str, bytes | str | Path] = {}
+    faces: list[tuple[Path, bytes, str, str, str]] = []
+    declared: list[str] = []
+    for path in font_files:
+        try:
+            data, face = read_font(path)
+        except ValueError as exc:
+            problems.append(error("mermaid/font-unreadable", f"cannot read {path}: {exc}"))
+            continue
+        url = f"/fonts/{len(faces)}{path.suffix.lower()}"
+        routes[url] = data
+        declared.append(_font_face(*face, f'src:url("{url}")'))
+        faces.append((path, data, *face))
+    routes["/"] = _HTML.format(faces="".join(declared))
+    packs: dict[str, dict[str, Any]] = {}
+    modified: dict[str, int | None] = {}
+    for name, uses in references.items():
+        spec = served.get(name, name)
+        try:
+            path, pack = _icon_pack(spec)
+        except DiagramError as exc:
+            problems.extend(
+                error(d.code, d.message, line=uses[0][2], hint=d.hint) for d in exc.diagnostics
             )
+            continue
+        names = set(pack["icons"]) | set(pack.get("aliases", {}))
+        for written, icon, line in uses:
+            if _artwork(pack, icon):
+                continue
+            if icon in names:
+                problems.append(
+                    error(
+                        "mermaid/icon-unknown",
+                        f"icon {written} has no artwork",
+                        line=line,
+                        hint=f"repair its entry in {path}, or choose another icon",
+                    )
+                )
+                continue
+            close = difflib.get_close_matches(icon, sorted(names), n=3)
+            stem = written[: len(written) - len(icon)]
+            hint = (
+                "try " + ", ".join(stem + candidate for candidate in close)
+                if close
+                else f"choose an icon listed in {path}"
+            )
+            problems.append(
+                error("mermaid/icon-unknown", f"unknown icon {written}", line=line, hint=hint)
+            )
+        packs[name] = pack
+        stamp = pack.get("lastModified")
+        modified[spec] = stamp if isinstance(stamp, int) else None
+    if problems:
+        raise DiagramError(*problems)
+    return packs, routes, faces, modified
+
+
+def _artwork(pack: Mapping[str, Any], icon: str) -> bool:
+    """Whether `icon` names artwork in `pack`, itself or through a chain of aliases."""
+    icons, aliases = pack["icons"], pack.get("aliases", {})
+    seen: set[str] = set()
+    while icon not in icons:
+        alias = aliases.get(icon)
+        parent = alias.get("parent") if isinstance(alias, dict) else None
+        if not isinstance(parent, str) or icon in seen:
+            return False
+        seen.add(icon)
+        icon = parent
+    return isinstance(icons[icon], dict) and isinstance(icons[icon].get("body"), str)
+
+
+def _unused_roles(roles: Sequence[str], legend_line: int | None) -> list[Diagnostic]:
+    return [
+        warning(
+            "mermaid/legend-role-unused",
+            f"the legend lists role {role!r}, but no element has that class",
+            line=legend_line,
+            hint=f"give a node the role with `class ID {role}`, or drop it from the legend",
         )
+        for role in roles
+    ]
+
+
+def _finish_svg(
+    result: Mapping[str, Any],
+    faces: Sequence[tuple[Path, bytes, str, str, str]],
+    diagnostics: list[Diagnostic],
+) -> str:
+    """The page's SVG one element per line, embedding the --font faces its text used.
+
+    Appends a warning to `diagnostics` for each face no text used.
+    """
     svg = _ELEMENT_BREAK.sub(lambda m: m[1] or ">\n", result["svg"])
     named = {
         family.strip().strip("\"'").lower()
@@ -595,8 +687,8 @@ def render_mermaid(
                 warning(
                     "mermaid/font-unused",
                     f"no text names font family {family!r}, so {path} is not embedded",
-                    hint=f'start fontFamily with "{family}" in the --config file or frontmatter; '
-                    "if themeVariables.fontFamily is set, update it too",
+                    hint=f'start fontFamily with "{family}" in the --config file, which both '
+                    "renderers read; if themeVariables.fontFamily is set, update it too",
                 )
             )
         else:
@@ -608,10 +700,10 @@ def render_mermaid(
                 )
             )
     if embedded:
-        # The root element is the first line; the faces go before Mermaid's own <style>.
+        # The root element is the first line; the faces go before the renderer's own <style>.
         head, _, rest = svg.partition("\n")
         svg = f"{head}\n<style>{escape(''.join(embedded))}</style>\n{rest}"
-    return SvgResult(svg, tuple(diagnostics), modified, fonts)
+    return svg
 
 
 def load_preset(name: str) -> dict[str, object]:
@@ -810,6 +902,7 @@ def _icon_pack(spec: str) -> tuple[Path, dict[str, Any]]:
 
 
 def _validate_pack(pack: object, prefix: str) -> None:
+    # An icon without artwork fails only the sources that draw it; see `_artwork`.
     if (
         not isinstance(pack, dict)
         or pack.get("prefix") != prefix

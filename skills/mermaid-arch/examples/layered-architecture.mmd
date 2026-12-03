@@ -1,26 +1,12 @@
 ---
 title: Online shop — layered architecture
 config:
-  theme: base
-  look: classic
   flowchart:
     curve: basis
     nodeSpacing: 36
     rankSpacing: 72
     padding: 14
     wrappingWidth: 220
-  themeVariables:
-    fontSize: 15px
-    lineColor: "#546E7A"
-    textColor: "#263238"
-    titleColor: "#263238"
-    edgeLabelBackground: "#FFFFFF"
-    clusterBkg: "#FAFAFA"
-    clusterBorder: "#90A4AE"
-  themeCSS: >-
-    .icon-shape p, .icon-shape .label, .icon-shape .labelBkg { background-color: transparent !important; }
-    .icon-shape .label rect { fill: transparent !important; }
-    .cluster-label .nodeLabel { font-weight: 700; }
 ---
 flowchart TB
   %% Online shop: the request path as four stacked layers, the asynchronous side path,
@@ -33,7 +19,8 @@ flowchart TB
   %%   otherwise the subgraph loses its own direction.
   %% - Every subgraph runs direction LR: chains read left to right, and rows of peers are
   %%   held in declared order by invisible ~~~ links.
-  %% - theme is pinned in the frontmatter, so the HTML viewer ships one variant.
+  %% - The frontmatter sets spacing only; classDefs and styles carry the colours, so both
+  %%   renderers draw them and the HTML viewer adds a dark variant.
   %% - Edges are named (id@-->) and coloured by class, so a new edge never shifts
   %%   another edge's style.
 

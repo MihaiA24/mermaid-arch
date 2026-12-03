@@ -2,12 +2,24 @@
 
 - **Repository source.** Use `.mmd` or `.mermaid`, or a fenced `mermaid` block in the Markdown
   file it illustrates; export the SVG for Markdown hosts that do not support the exact Mermaid
-  version or icon syntax. The tool bundles Mermaid 12.3.0.
-- **Source configuration.** Put spacing, theme and `themeCSS` in YAML frontmatter `config`.
-  A source that pins `theme` overrides the CLI theme and produces a single-variant HTML viewer;
-  its paper remains light while viewer chrome can switch themes. Leave the theme unpinned for
-  separate light and dark variants. A theme name outside the bundled set fails as
-  `mermaid/theme-unknown`; its hint lists the set.
+  version or icon syntax.
+- **Renderer.** Pele 1.13.0, the default, reads Mermaid syntax and draws it with its own layout
+  and look; the tool also bundles Mermaid 12.3.0. A `%% renderer: mermaid` line renders one
+  source with Mermaid, `--renderer mermaid` every source; the line wins over the flag. Only
+  Mermaid reads `theme`, `look`, `layout`, `themeCSS` and most `themeVariables`. Pele reads the
+  chart palettes (`pie1`–`pie8`, `git0`–`git7`, `cScale0`–`cScale8`, `venn1`–`venn8`,
+  `xyChart.plotColorPalette`) and takes `fontFamily` and `fontSize` from the `--config` file
+  alone: under Pele each line that sets another is reported as `mermaid/option-ignored`. A
+  source Pele cannot draw, such as ZenUML, fails as `mermaid/renderer-unsupported`. Both hints
+  name `%% renderer: mermaid`.
+- **Source configuration.** Put spacing in YAML frontmatter `config`, and under Mermaid the
+  theme and `themeCSS` too. Under Pele, a frontmatter block such as `flowchart:` replaces the
+  same block of the `--config` file whole. Under Mermaid, a source that pins `theme` overrides
+  the CLI theme and produces a single-variant HTML viewer; its paper remains light while viewer
+  chrome can switch themes. Leave the theme unpinned for separate light and dark variants; Pele
+  sources get both, except under `--preset archify`, whose dark mode follows the reader's
+  colour scheme. A theme name outside the bundled set fails as `mermaid/theme-unknown`; its
+  hint lists the set.
 - **Shared look.** Several diagrams with one look keep theme, spacing and role CSS in one
   Mermaid config JSON passed as `--config FILE`; each source then carries only `class id role`.
   Frontmatter overrides the file per key, and a `theme` in the file pins the theme as
@@ -18,10 +30,11 @@
   diagrams omit the bottom participant copies (`sequence.mirrorActors: false`) because they
   have no IDs for role styling. Dark mode follows the reader's colour scheme, not `--theme`,
   `--dark-theme` or the HTML viewer's theme button. `--config` and frontmatter override the
-  preset per key, and their `themeCSS` adds to its. Record the full render command, flags
-  included, in each source's `%% Render:` comment.
-- **themeCSS.** `:root` addresses the SVG itself: declare CSS variables and the canvas
-  `background` there; Mermaid nests every other selector under it. In frontmatter use
+  preset per key; under Mermaid their `themeCSS` adds to its. A `classDef` or `style` colour
+  on a node or subgraph wins over its role. Record the full render command, flags included, in
+  each source's `%% Render:` comment.
+- **themeCSS** (Mermaid only). `:root` addresses the SVG itself: declare CSS variables and the
+  canvas `background` there; Mermaid nests every other selector under it. In frontmatter use
   descendant selectors: Mermaid discards a frontmatter string containing `<`, `>` or
   `url(data:`, reported as `mermaid/theme-css-dropped`; the `--config` file accepts `>`. For
   one SVG that follows the reader's theme, override the variables in a dark media query; PNG
@@ -35,13 +48,13 @@
   .node.app rect { fill: var(--app-fill) !important; stroke: var(--app) !important; }
   ```
 
-- **Layout.** dagre is the default; `config.layout: elk` selects the bundled ELK, which routes
-  edges orthogonally. A layout name outside the bundled set falls back to dagre and is reported
-  as `mermaid/layout-unsupported`.
-- **Layer boundaries.** Under dagre, connect subgraph to subgraph in a layered overview:
-  cross-boundary node edges cause Mermaid to ignore a subgraph's own direction, destroying
-  horizontal rows. For exact node-to-node edges across boundaries use ELK and inspect the
-  result, since the linked subgraph still loses its own direction.
+- **Layout.** Pele lays out with its own engine. Under Mermaid, dagre is the default;
+  `config.layout: elk` selects the bundled ELK, which routes edges orthogonally. A layout name
+  outside the bundled set falls back to dagre and is reported as `mermaid/layout-unsupported`.
+- **Layer boundaries.** Under Mermaid's dagre, connect subgraph to subgraph in a layered
+  overview: cross-boundary node edges cause Mermaid to ignore a subgraph's own direction,
+  destroying horizontal rows. For exact node-to-node edges across boundaries use ELK and
+  inspect the result, since the linked subgraph still loses its own direction.
   A layer of disconnected peers can use `direction TB` under a top-to-bottom parent to occupy
   one rank; chains use `direction LR`. Invisible `~~~` links can enforce a peer ordering.
 - **Icons.** Use `node@{ icon: "mdi:account", form: "rounded", label: "Customer", pos: "b", h: 44 }`.
@@ -55,15 +68,7 @@
   regular and brands. `--icon-pack fas=mdi` serves another Iconify pack under that name, so
   `fas:fa-account` draws `mdi:account`. Label icons keep their own colours, so a brand logo
   stays recognisable; a shape without a colour follows the label text. `--monochrome-icons`
-  draws every label icon in the text colour.
-- **Icon labels.** If labels have unwanted grey rectangles, put this in `config.themeCSS`:
-
-  ```yaml
-  themeCSS: >-
-    .icon-shape p, .icon-shape .label, .icon-shape .labelBkg { background-color: transparent !important; }
-    .icon-shape .label rect { fill: transparent !important; }
-  ```
-
+  draws every label icon in the text colour, and under Pele every icon shape too.
 - **Role palette.** Use `classDef` and `class` to style one role consistently. Colour encodes
   the role (caller, service, store, external); a dashed or dotted border encodes status (new,
   planned). A part keeps its role in every diagram of a set.
@@ -75,25 +80,27 @@
   with a stroke-only `classDef`, because a `fill` floods the edge's curve. Choose ids outside
   Mermaid's keywords, such as `call` and `end`. A named edge keeps its style when edges are
   added; `linkStyle` indices follow declaration order, invisible links included, and shift.
-  The class name also lands on the edge's path, so a shared look colours arrows by role:
+  The class name also lands on the edge's group under Pele and on its path under Mermaid, so a
+  shared look colours arrows by role. Under Mermaid:
   `.flowchart-link.store { stroke: var(--store) !important; }`, with
   `.arrowMarkerPath { fill: context-stroke; stroke: none; }` for matching arrowheads.
 - **Fonts.** Text is laid out with the fonts installed on the rendering machine: the receipt's
   `fonts` names them, which explains a layout that differs between machines. `--font FILE`,
   once per weight or style, lays text out with that font file and embeds a WOFF2 subset of the
-  glyphs used, so the SVG looks the same everywhere. Start `fontFamily` with the font's family.
-  If you set `themeVariables.fontFamily`, it takes precedence, so name the family there too.
+  glyphs used, so the SVG looks the same everywhere. Start `fontFamily` with the font's family,
+  in the `--config` file for Pele, which reads no font from frontmatter. If you set
+  `themeVariables.fontFamily`, it takes precedence, so name the family there too.
   `--preset archify` names JetBrains Mono. Some Mermaid theme paths discard hyphenated
   font-family values: check the PNG.
 - **Exports.** PNG uses the SVG's natural viewBox dimensions at the requested scale, not an
   arbitrary 800-pixel browser viewport. PDF is one page at the diagram's size. HTML embeds the
   compiled SVG, so the recipient needs neither Mermaid nor network access. SVG is written one
   element per line, so a checked-in file diffs by element; its root id is
-  `mermaid-arch-<output stem>`, so several inline into one page. Mermaid CSS rules that match
-  no element are dropped, and path coordinates are rounded to three decimals.
+  `mermaid-arch-<output stem>`, so several inline into one page. CSS rules that match no
+  element are dropped and coordinates shortened, which keeps the SVG small and diff-friendly.
 - **Evidence and scope.** Name source files in `%% Evidence:` comments. Keep volatile values
   out of labels (counts, versions, dates, timings, line numbers): they go stale while the
   diagram still looks right. Split long request paths into sequence diagrams or drill-downs
   instead of shrinking an entire system into one screen.
   Mermaid stops at 50,000 characters of diagram text (`mermaid/too-large`); only `maxTextSize`
-  in the `--config` file raises that.
+  in the `--config` file raises that. Pele has limits of its own, reported with the same code.

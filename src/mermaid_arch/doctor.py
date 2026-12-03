@@ -14,8 +14,9 @@ from playwright.sync_api import Error as PlaywrightError
 from mermaid_arch import __version__
 from mermaid_arch.browser import BrowserSession
 from mermaid_arch.d2 import d2_version, find_d2
-from mermaid_arch.mermaid import MERMAID_VERSION, icon_cache_dir, render_mermaid
+from mermaid_arch.mermaid import MERMAID_VERSION, icon_cache_dir
 from mermaid_arch.models import DiagramError
+from mermaid_arch.pele import PELE_VERSION, render_pele
 
 
 @dataclass(frozen=True, slots=True)
@@ -32,15 +33,16 @@ class Check:
         return data
 
 
-REQUIRED = ("d2", "mermaid", "chromium")
+REQUIRED = ("d2", "mermaid", "pele", "chromium")
 
 
 def run_doctor() -> tuple[tuple[Check, ...], bool]:
-    """All checks plus overall ok, which needs d2, Mermaid and Chromium; fonts only inform."""
+    """All checks plus overall ok, which needs d2, Mermaid, Pele and Chromium; fonts inform."""
     checks = (
         Check("mermaid-arch", "ok", __version__),
         _d2(),
         _mermaid(),
+        _pele(),
         *_browser(),
         _icon_cache(),
     )
@@ -75,6 +77,18 @@ def _mermaid() -> Check:
     return Check("mermaid", "ok", f"{MERMAID_VERSION} (bundled)")
 
 
+def _pele() -> Check:
+    asset = files("mermaid_arch") / "assets" / "pele.global.js"
+    if not asset.is_file():
+        return Check(
+            "pele",
+            "missing",
+            f"the bundled pele.global.js ({PELE_VERSION}) is not in the installed package",
+            hint="reinstall mermaid-arch as the README's Install section shows",
+        )
+    return Check("pele", "ok", f"{PELE_VERSION} (bundled)")
+
+
 def _browser() -> tuple[Check, Check]:
     """The chromium and fonts checks, from one Chromium launch."""
     with BrowserSession() as session:
@@ -95,22 +109,24 @@ def _browser() -> tuple[Check, Check]:
             "chromium", "ok", f"{info['version']} at {info['executable']} ({info['origin']})"
         )
         try:
-            fonts = render_mermaid(session, 'flowchart LR\n a["Aa"]').fonts
+            fonts = render_pele(session, 'flowchart LR\n a["Aa"]').fonts
         except DiagramError as exc:
             return chromium, _unknown_fonts(exc.diagnostics[0].message)
         except PlaywrightError as exc:
             return chromium, _unknown_fonts(exc.message.strip().partition("\n")[0])
+        except (OSError, UnicodeDecodeError) as exc:  # pele.global.js missing, unreadable, corrupt
+            return chromium, _unknown_fonts(str(exc))
     if not fonts:
         return chromium, _unknown_fonts("Chromium reported no font for the sample text")
     detail = (
-        f"{', '.join(fonts)}: Mermaid text is laid out with this machine's fonts; the receipt's "
-        '"fonts" names them per render'
+        f"{', '.join(fonts)}: Pele and Mermaid lay text out with this machine's fonts; the "
+        'receipt\'s "fonts" names them per render'
     )
     return chromium, Check("fonts", "ok", detail)
 
 
 def _unknown_fonts(reason: str) -> Check:
-    detail = f"the fonts Mermaid lays text out with could not be determined: {reason}"
+    detail = f"the fonts Pele and Mermaid lay text out with could not be determined: {reason}"
     return Check("fonts", "missing", detail)
 
 

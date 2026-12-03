@@ -68,49 +68,6 @@ def test_oversize_png_fails_before_browser_launch() -> None:
     assert "--scale" in caught.value.diagnostics[0].hint
 
 
-@pytest.fixture
-def icons(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("MERMAID_ARCH_CACHE", str(tmp_path))
-    path = tmp_path / "icons"
-    path.mkdir()
-    (path / "test.json").write_text(
-        json.dumps(
-            {
-                "prefix": "test",
-                "width": 24,
-                "height": 24,
-                "lastModified": 1700000000,
-                "icons": {
-                    "account": {
-                        "body": (
-                            '<defs><linearGradient id="paint"><stop stop-color="red"/>'
-                            '<stop offset="1" stop-color="blue"/></linearGradient></defs>'
-                            '<path fill="url(#paint)" stroke="#0a7" stroke-width="3" '
-                            'd="M2 2h20v20H2z"/>'
-                        )
-                    },
-                    "store": {
-                        "body": (
-                            '<defs><linearGradient id="paint"><stop stop-color="green"/>'
-                            '<stop offset="1" stop-color="yellow"/></linearGradient></defs>'
-                            '<path fill="url(#paint)" d="M2 2h20v20H2z"/>'
-                        )
-                    },
-                    "badge": {
-                        "body": (
-                            '<circle cx="12" cy="12" r="10" fill="#e11d48"/>'
-                            '<rect x="8" y="8" width="8" height="8"/>'
-                            '<g stroke="#0a7" stroke-width="2">'
-                            '<path stroke="none" d="M2 2h4v4H2z"/><path d="M18 2h4v4h-4z"/></g>'
-                        )
-                    },
-                },
-                "aliases": {"person": {"parent": "account"}, "member": {"parent": "person"}},
-            }
-        )
-    )
-
-
 @pytest.mark.parametrize(
     ("source", "suggestion"),
     [
@@ -239,6 +196,56 @@ def test_mermaid_html_labels_icons_and_determinism(browser_session, icons) -> No
         for line in first.svg.splitlines()
     )
     assert render_mermaid(browser_session, source, theme="dark").svg != first.svg
+
+
+@pytest.mark.browser
+@pytest.mark.parametrize("preset", [None, "archify"])
+@pytest.mark.parametrize("scheme", ["light", "dark"])
+@pytest.mark.parametrize("html_labels", [True, False])
+def test_icon_and_image_node_labels_keep_the_canvas_background(
+    browser_session, icons, preset: str | None, scheme: str, html_labels: bool
+) -> None:
+    source = (
+        'flowchart LR\n a@{ icon: "test:account", label: "Person<br/>customer" }\n'
+        """ b@{ img: "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'/%3E", """
+        'label: "Store", w: 24, h: 24 }\n'
+        " a -->|request| b"
+    )
+    theme = "dark" if scheme == "dark" else None
+    result = render_mermaid(
+        browser_session, source, theme=theme, preset=preset, config={"htmlLabels": html_labels}
+    )
+    with browser_session.page({"/": f"<!doctype html>{result.svg}"}, color_scheme=scheme) as page:
+        if html_labels:
+            computed = "element => getComputedStyle(element).backgroundColor"
+            captions, edge = (".labelBkg", "p"), ".edgeLabel p"
+        else:
+            computed = "element => getComputedStyle(element).fill"
+            captions, edge = ("rect.background",), ".edgeLabel rect.background"
+        transparent = "rgba(0, 0, 0, 0)"
+        for shape in (".icon-shape", ".image-shape"):
+            for caption in captions:
+                assert page.locator(f"{shape} {caption}").evaluate(computed) == transparent
+        assert page.locator(edge).evaluate(computed) not in (transparent, "none")
+
+
+@pytest.mark.browser
+@pytest.mark.parametrize("frontmatter", [False, True])
+def test_user_css_beats_the_caption_background_reset(browser_session, icons, frontmatter) -> None:
+    css = ".icon-shape p { background-color: gold; }"
+    source = (
+        'flowchart LR\n a@{ icon: "test:account", label: "A" }\n'
+        """ b@{ img: "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'/%3E", """
+        'label: "B", w: 24, h: 24 }'
+    )
+    if frontmatter:
+        source = f'---\nconfig:\n  themeCSS: "{css}"\n---\n{source}'
+    config = {"htmlLabels": True} if frontmatter else {"htmlLabels": True, "themeCSS": css}
+    svg = render_mermaid(browser_session, source, config=config).svg
+    with browser_session.page({"/": f"<!doctype html>{svg}"}) as page:
+        computed = "element => getComputedStyle(element).backgroundColor"
+        assert page.locator(".icon-shape p").evaluate(computed) == "rgb(255, 215, 0)"
+        assert page.locator(".image-shape p").evaluate(computed) == "rgba(0, 0, 0, 0)"
 
 
 @pytest.mark.browser

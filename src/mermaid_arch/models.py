@@ -126,8 +126,9 @@ class RenderOptions:
     preset: str | None = None  # Mermaid only: built-in config that --config overrides
     # Mermaid only: pack name written in a source -> Iconify `prefix` or `prefix@version`
     icon_packs: Mapping[str, str] = field(default_factory=dict)
-    monochrome_icons: bool = False  # Mermaid only: label icons in the text colour
+    monochrome_icons: bool = False  # Mermaid only: label icons (Pele: all icons) in text colour
     font_files: tuple[Path, ...] = ()  # Mermaid only: fonts to lay out with and embed
+    renderer: str = "pele"  # Mermaid only: pele | mermaid; `%% renderer:` in a source overrides it
 
 
 @dataclass(frozen=True, slots=True)

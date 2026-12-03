@@ -10,7 +10,7 @@ Keep the editable diagram beside its documentation. The renderer is the `mermaid
 this skill's release, run through uv with no install step:
 
 ```sh
-uvx --from https://github.com/MihaiA24/mermaid-arch/releases/download/v0.1.1/mermaid_arch-0.1.1-py3-none-any.whl mermaid-arch
+uvx --from https://github.com/MihaiA24/mermaid-arch/releases/download/v0.2.0/mermaid_arch-0.2.0-py3-none-any.whl mermaid-arch
 ```
 
 Below, `mermaid-arch` stands for that whole command. Commands run from the project working
@@ -21,7 +21,9 @@ directory.
 1. **Choose the engine.** Keep existing sources in their current language. For new sources:
    Mermaid fits Markdown hosts, sequence/state/ER diagrams, Iconify icons and one look shared
    by several diagrams; D2 fits nested architecture containers and built-in dual-theme SVG.
-   Both lay out with ELK. Done when one engine and the diagram's scope are chosen.
+   Mermaid sources render with Pele by default; add `%% renderer: mermaid` to a source that
+   needs ELK, `look: handDrawn`, a Mermaid theme or `themeCSS`, or that Pele cannot draw.
+   Done when one engine, the renderer of a Mermaid source and the diagram's scope are chosen.
 2. **Establish evidence.** For a code-backed diagram, trace the entry points, dependencies and
    boundaries in the repository. Record the supporting file paths in source comments. Mark
    hypothetical components and illustrative timings explicitly. Done when every architectural
@@ -37,8 +39,10 @@ directory.
    for print. Source config owns the styling: explicit D2 flags override `vars.d2-config`;
    Mermaid frontmatter wins over `--theme` and over a shared `--config` file, which wins over
    `--preset archify`, a built-in look that colours nodes by role class; a
-   `%% legend: app Service | data Store` line draws the key. Reuse the flags in the source's
-   `%% Render:` comment. Consult `mermaid-arch render --help` for options and directives.
+   `%% legend: app Service | data Store` line draws the key. A `mermaid/option-ignored`
+   warning names a setting Pele draws without: drop it or add `%% renderer: mermaid`. Reuse
+   the flags in the source's `%% Render:` comment. Consult `mermaid-arch render --help` for
+   options and directives.
 
    ```sh
    mermaid-arch render docs/architecture.mmd -f svg -f png --json
@@ -67,7 +71,7 @@ When `uvx` is missing, install [uv](https://docs.astral.sh/uv/getting-started/in
 The first call downloads the release once; later calls start from uv's cache. To run an
 unreleased checkout instead, use `uv run --project /path/to/mermaid-arch mermaid-arch`.
 If a render or `mermaid-arch doctor` reports no browser, run `mermaid-arch install-browser`.
-D2 ships with its Python wrapper; a working `d2` on `PATH` takes precedence. Mermaid is bundled;
-rendering never sends diagram content to an online renderer. Referenced Iconify packs download
-once into the local cache. For offline use, populate the cache beforehand as described in the
-repository README.
+D2 ships with its Python wrapper; a working `d2` on `PATH` takes precedence. Pele and Mermaid
+are bundled; rendering never sends diagram content to an online renderer. Referenced Iconify
+packs download once into the local cache. For offline use, populate the cache beforehand as
+described in the repository README.
