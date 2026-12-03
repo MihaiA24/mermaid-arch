@@ -23,6 +23,9 @@ SVG = "{http://www.w3.org/2000/svg}"
         ("", "pele", "pele"),
         ("%% renderer: mermaid\n", "pele", "mermaid"),
         ("%% renderer: pele\n", "mermaid", "pele"),
+        ("---\ntitle: |\n  %% renderer: mermaid\n---\n", "pele", "pele"),
+        ("---\ntitle: |\n  %% renderer: dagre\n---\n", "pele", "pele"),
+        ("---\ntitle: |\n  %% renderer: pele\n---\n%% renderer: mermaid\n", "pele", "mermaid"),
     ],
 )
 def test_directive_picks_the_renderer_over_the_flag(
@@ -111,14 +114,15 @@ def test_bad_renderer_directive_runs_no_renderer(tmp_path: Path) -> None:
 @pytest.mark.browser
 def test_mermaid_only_settings_are_disclosed_but_not_the_presets(browser_session) -> None:
     source = (
-        "---\nconfig:\n  theme: forest\n  look: handDrawn\n---\n"
+        "---\nconfig:\n  theme: forest\n  look: handDrawn\n  fontSize: 24\n---\n"
         '%%{init: {"layout": "elk"}}%%\nflowchart TB\n a --> b'
     )
     result = render_pele(browser_session, source, config={"theme": "dark"}, preset="archify")
     assert [(d.code, d.line, d.message.split()[0]) for d in result.warnings] == [
         ("mermaid/option-ignored", 3, "theme"),
         ("mermaid/option-ignored", 4, "look"),
-        ("mermaid/option-ignored", 6, "layout"),
+        ("mermaid/option-ignored", 5, "fontSize"),
+        ("mermaid/option-ignored", 7, "layout"),
         ("mermaid/option-ignored", None, "theme"),
     ]
     assert all("%% renderer: mermaid" in d.hint for d in result.warnings)
@@ -211,6 +215,31 @@ def test_only_a_drawn_icon_without_artwork_fails(browser_session, icons, tmp_pat
 
 
 @pytest.mark.browser
+@pytest.mark.parametrize(("key", "value"), [("rotate", None), ("width", "wide")])
+def test_invalid_icon_metadata_fails_only_the_source_that_uses_it(
+    in_own_thread, icons, tmp_path: Path, capsys, key: str, value: object
+) -> None:
+    path = tmp_path / "icons" / "test.json"
+    pack = json.loads(path.read_text())
+    pack["aliases"]["broken"] = {"parent": "account", key: value}
+    path.write_text(json.dumps(pack))
+    bad, good = tmp_path / "bad.mmd", tmp_path / "good.mmd"
+    bad.write_text('flowchart TB\n a@{ icon: "test:broken" }')
+    good.write_text('flowchart TB\n a@{ icon: "test:account" }')
+    previous = bad.with_suffix(".svg")
+    previous.write_text("previous render")
+
+    assert in_own_thread(main, ["render", str(bad), str(good), "--json"]) == 1
+    failed, rendered = json.loads(capsys.readouterr().out)["results"]
+    [diagnostic] = failed["diagnostics"]
+    assert (diagnostic["code"], diagnostic["line"]) == ("mermaid/icon-invalid", 2)
+    assert f"{key} must be" in diagnostic["message"]
+    assert rendered["ok"]
+    assert previous.read_text() == "previous render"
+    assert "pele-icon" in good.with_suffix(".svg").read_text()
+
+
+@pytest.mark.browser
 @pytest.mark.parametrize(
     "source",
     [
@@ -246,7 +275,14 @@ def test_architecture_builtin_icon_draws_without_a_pack(browser_session) -> None
 
 
 @pytest.mark.browser
-def test_inlined_icons_use_their_own_gradients(browser_session, icons) -> None:
+def test_inlined_icons_use_their_own_gradients(browser_session, icons, tmp_path: Path) -> None:
+    path = tmp_path / "icons" / "test.json"
+    pack = json.loads(path.read_text())
+    store_icon = pack["icons"]["store"]
+    store_icon["body"] = store_icon["body"].replace(
+        'fill="url(#paint)"', """style='fill: url( "#paint" )'"""
+    )
+    path.write_text(json.dumps(pack))
     packs = {"fas": "test"}
     customer = render_pele(
         browser_session,

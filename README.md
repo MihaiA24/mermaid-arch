@@ -277,6 +277,8 @@ Pele, the default renderer, differs from Mermaid here:
 - A wide logo is letterboxed into Pele's square icon box.
 - An edge that crosses a node or subgraph coloured by `classDef` or `style` gets an outline in
   the canvas colour, so it stays visible over a contrasting fill.
+- In HTML without `--preset archify`, legend swatches keep their light colours when the
+  diagram switches to dark.
 
 ## Install the skill
 

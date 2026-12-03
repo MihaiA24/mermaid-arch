@@ -37,7 +37,8 @@ PELE_VERSION = "1.13.0"
 RENDERERS = ("pele", "mermaid")
 _RENDERER = re.compile(r"^[ \t]*%%[ \t]*renderer:(.*)$", re.M)
 # Source config keys only Mermaid reads. Pele takes its font from the --config file alone.
-_MERMAID_ONLY = frozenset({"layout", "look", "theme", "themeCSS", "fontFamily"})
+_FONT = frozenset({"fontFamily", "fontSize"})
+_MERMAID_ONLY = frozenset({"layout", "look", "theme", "themeCSS"}) | _FONT
 # shortcut: patterns, not a YAML or JSON parser; block scalars and multi-line strings can
 # mislead the scan. Parse the config with line marks if that bites.
 # A key: a word, maybe quoted, before a colon. A mapping value is a flow mapping, or the block
@@ -52,7 +53,6 @@ _TEXT = re.compile(r""""(?:[^"\\\n]|\\.)*"|'(?:[^'\n]|'')*'|(?<!\S)#[^\n]*""")
 _COLON = re.compile(r"\s*:")
 # The themeVariables Pele reads: its chart palettes from any config, the font from --config.
 _PALETTE = re.compile(r"pie[1-8]|git[0-7]|cScale[0-8]|venn[1-8]|xyChart\.plotColorPalette")
-_FONT = frozenset({"fontFamily", "fontSize"})
 _PIXELS = re.compile(r"\s*(\d+(?:\.\d+)?)(?:px)?\s*")
 _COMMENT = re.compile(r"/\*.*?\*/\s*", re.S)
 # The viewer's dark variant: Pele's dark palette on the viewer's dark canvas.
@@ -105,8 +105,8 @@ _RENDER = (
         const rename = key => ids.get(key) ?? key;
         for (const element of ids.size ? icon.querySelectorAll('*') : []) {
           for (const attribute of [...element.attributes]) {
-            let value = attribute.value
-              .replace(/url\(#([^)]+)\)/g, (_, key) => `url(#${rename(key)})`);
+            let value = attribute.value.replace(/url\(\s*(["']?)#([^"')\s]+)\1\s*\)/gi,
+              (_, quote, key) => `url(${quote}#${rename(key)}${quote})`);
             if (attribute.name === 'id') value = rename(value);
             else if (attribute.localName === 'href' && value.startsWith('#')) {
               value = '#' + rename(value.slice(1));
@@ -170,11 +170,13 @@ _RENDER = (
 
 def renderer_for(source: str, default: str) -> str:
     """The renderer `source`'s `%% renderer:` directive names, else `default`."""
-    found = _RENDERER.search(source)
+    frontmatter = _FRONTMATTER.match(source)
+    directives = _RENDERER.finditer(source, frontmatter.end() if frontmatter else 0)
+    found = next(directives, None)
     if found is None:
         return default
     line = source.count("\n", 0, found.start()) + 1
-    if duplicate := _RENDERER.search(source, found.end()):
+    if duplicate := next(directives, None):
         raise DiagramError(
             error(
                 "mermaid/renderer",
@@ -226,11 +228,22 @@ def render_pele(
     legend, legend_line = _legend(source)
     references = _icon_references(source)
     packs, routes, faces, modified = _assets(references, icon_packs, font_files)
-    markup = {
-        written: _icon_markup(packs[name], icon, brand=not monochrome_icons)
-        for name, uses in references.items()
-        for written, icon, _ in uses
-    }
+    markup: dict[str, str] = {}
+    for name, uses in references.items():
+        for written, icon, line in uses:
+            if written in markup:
+                continue
+            try:
+                markup[written] = _icon_markup(packs[name], icon, brand=not monochrome_icons)
+            except (ValueError, OverflowError) as exc:
+                raise DiagramError(
+                    error(
+                        "mermaid/icon-invalid",
+                        f"icon {written} has invalid metadata: {exc}",
+                        line=line,
+                        hint="repair the cached Iconify pack, or choose another icon",
+                    )
+                ) from None
     try:
         with session.kept_page(routes, script=_bundle()) as page:
             page.evaluate(
@@ -330,14 +343,28 @@ def _icon_markup(pack: Mapping[str, Any], icon: str, *, brand: bool) -> str:
         icon = aliases[icon]["parent"]
     chain += [icons[icon], pack]
 
-    def first(key: str, default: float) -> Any:
-        return next((item[key] for item in chain if key in item), default)
+    def coordinate(key: str, default: float) -> float:
+        value = next((item[key] for item in chain if key in item), default)
+        if type(value) not in (int, float) or not math.isfinite(value):
+            raise ValueError(f"{key} must be a finite number")
+        return value
 
-    left, top = first("left", 0), first("top", 0)
-    width, height = first("width", 16), first("height", 16)
-    h_flip = sum(bool(item.get("hFlip")) for item in chain) % 2
-    v_flip = sum(bool(item.get("vFlip")) for item in chain) % 2
-    rotate = sum(item.get("rotate", 0) for item in chain)
+    left, top = coordinate("left", 0), coordinate("top", 0)
+    width, height = coordinate("width", 16), coordinate("height", 16)
+    if width <= 0 or height <= 0:
+        raise ValueError("width and height must be positive")
+    h_flip = v_flip = False
+    rotate = 0
+    for item in chain:
+        h, v = item.get("hFlip", False), item.get("vFlip", False)
+        turn = item.get("rotate", 0)
+        if not isinstance(h, bool) or not isinstance(v, bool):
+            raise ValueError("hFlip and vFlip must be booleans")
+        if type(turn) is not int:
+            raise ValueError("rotate must be an integer")
+        h_flip ^= h
+        v_flip ^= v
+        rotate += turn
     # Iconify's iconToSVG: a flip moves the box to the origin; rotation turns about its centre.
     transforms: list[str] = []
     if h_flip and v_flip:
