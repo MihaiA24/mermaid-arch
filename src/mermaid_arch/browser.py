@@ -55,7 +55,7 @@ _PDF_TIMESTAMP = re.compile(rb"/(?:CreationDate|ModDate) \(D:[^)]*\)")
 
 # Replaces the page body with the SVG parsed as XML, at exactly its viewBox size: Mermaid roots
 # carry width="100%" and a max-width style that would otherwise shrink or stretch them.
-_MOUNT_SVG = """async ({svg, width, height}) => {
+_MOUNT_SVG = """async ({svg, width, height, waitForPaint}) => {
   const parsed = new DOMParser().parseFromString(svg, 'image/svg+xml');
   const root = document.importNode(parsed.documentElement, true);
   Object.assign(root.style, {
@@ -66,6 +66,10 @@ _MOUNT_SVG = """async ({svg, width, height}) => {
   await Promise.all(Array.from(root.querySelectorAll('image'),
                                (image) => image.decode?.().catch(() => {})));
   await document.fonts.ready;
+  // Give Chromium a frame to paint the mounted SVG before capturing the resized viewport.
+  if (waitForPaint) {
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  }
 }"""
 
 # Playwright's default viewport, restored before printing so a PDF never depends on the PNG
@@ -250,7 +254,10 @@ def svg_to_png(
     # applying the device ratio, which can lose the final row of a Mermaid diagram.
     with session.canvas(background) as page:
         page.set_viewport_size({"width": pixel_width, "height": pixel_height})
-        page.evaluate(_MOUNT_SVG, {"svg": svg, "width": width * scale, "height": height * scale})
+        page.evaluate(
+            _MOUNT_SVG,
+            {"svg": svg, "width": width * scale, "height": height * scale, "waitForPaint": True},
+        )
         return page.screenshot(
             omit_background=True,
             animations="disabled",
