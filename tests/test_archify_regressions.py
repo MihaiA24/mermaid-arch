@@ -14,18 +14,34 @@ _PAINT = """elements => elements.map(element => {
 def test_hand_drawn_flowchart_colours_hatch_and_outline_separately(browser_session) -> None:
     source = """flowchart LR
     plain[Neutral] --> service[Service] --> queued{Pending}
+    rounded(Rounded)
     store@{shape: datastore}
-    class service,queued,store app
+    storeAlias@{shape: data-store}
+    junction@{shape: junction}
+    class service,queued,store,storeAlias app
     class queued new
+    style rounded fill:none,stroke:#f60,stroke-width:1.5px
     """
     svg = render_mermaid(
-        browser_session, source, preset="archify", config={"look": "handDrawn"}
+        browser_session,
+        source,
+        preset="archify",
+        config={
+            "look": "handDrawn",
+            "htmlLabels": False,
+            "themeVariables": {"nodeTextColor": "#a1246e"},
+        },
     ).svg
     with browser_session.page({"/": f"<!doctype html>{svg}"}) as page:
         shapes = ".rough-node[id*='-flowchart-{}-'] > g:not(.label) > path"
         assert page.locator(shapes.format("plain")).evaluate_all(_PAINT) == [
             ["none", "rgb(255, 255, 255)"],
             ["none", "rgb(100, 116, 139)"],
+        ]
+        label = page.locator("[id*='-flowchart-plain-'] .label .text-inner-tspan")
+        assert label.evaluate("element => getComputedStyle(element).fill") == "rgb(161, 36, 110)"
+        assert page.locator(shapes.format("rounded")).evaluate_all(_PAINT) == [
+            ["none", "rgb(255, 102, 0)"]
         ]
         assert page.locator(shapes.format("service")).evaluate_all(_PAINT) == [
             ["none", "rgb(239, 246, 255)"],
@@ -36,14 +52,58 @@ def test_hand_drawn_flowchart_colours_hatch_and_outline_separately(browser_sessi
             ["none", "rgb(255, 251, 235)"],
             ["none", "rgb(180, 83, 9)"],
         ]
-        assert queued.evaluate_all(
+        dashes = queued.evaluate_all(
             "elements => elements.map(element => getComputedStyle(element).strokeDasharray)"
-        ) == ["none", "6px, 4px"]
-        assert page.locator(shapes.format("store")).evaluate_all(_PAINT) == [
-            ["none", "rgb(239, 246, 255)"],
-            ["none", "rgb(37, 99, 235)"],
-            ["none", "rgb(37, 99, 235)"],
+        )
+        assert dashes == ["none", "6px, 4px"]
+        for store in ("store", "storeAlias"):
+            assert page.locator(shapes.format(store)).evaluate_all(_PAINT) == [
+                ["none", "rgb(239, 246, 255)"],
+                ["none", "rgb(37, 99, 235)"],
+                ["none", "rgb(37, 99, 235)"],
+            ]
+        assert page.locator(shapes.format("junction")).evaluate_all(_PAINT) == [
+            ["rgb(238, 222, 187)", "none"],
+            ["rgb(238, 222, 187)", "rgb(238, 222, 187)"],
         ]
+
+
+@pytest.mark.browser
+@pytest.mark.parametrize("html_labels", [False, True])
+def test_dark_hand_drawn_labels_and_authored_paint(browser_session, html_labels: bool) -> None:
+    source = """flowchart LR
+    only-fill[Fill] --> onlyStroke{Stroke} --> onlyHatch{Hatch}
+    class only-fill,onlyStroke,onlyHatch new
+    style only-fill fill:#d3d9d3
+    classDef customStroke stroke:#f60,stroke-dasharray:3 2
+    classDef customHatch fill:#123,stroke:none
+    class onlyStroke customStroke
+    class onlyHatch customHatch
+    """
+    svg = render_mermaid(
+        browser_session,
+        source,
+        preset="archify",
+        config={"look": "handDrawn", "htmlLabels": html_labels},
+    ).svg
+    with browser_session.page({"/": f"<!doctype html>{svg}"}, color_scheme="dark") as page:
+        for node, strokes, dashes in [
+            ("only-fill", ["rgb(211, 217, 211)", "rgb(252, 211, 77)"], ["none", "6px, 4px"]),
+            ("onlyStroke", ["rgb(60, 45, 27)", "rgb(255, 102, 0)"], ["none", "3px, 2px"]),
+            ("onlyHatch", ["rgb(17, 34, 51)"], ["none"]),
+        ]:
+            paths = page.locator(f"[id*='-flowchart-{node}-'] > g:not(.label) > path")
+            assert paths.evaluate_all(_PAINT) == [["none", stroke] for stroke in strokes]
+            actual_dashes = paths.evaluate_all(
+                "elements => elements.map(element => getComputedStyle(element).strokeDasharray)"
+            )
+            assert actual_dashes == dashes
+        tag, paint = ("p", "color") if html_labels else ("tspan.text-inner-tspan", "fill")
+        labels = page.locator(f".rough-node .label {tag}")
+        label_colours = labels.evaluate_all(
+            f"elements => elements.map(element => getComputedStyle(element).{paint})"
+        )
+        assert label_colours == ["rgb(203, 213, 225)"] * 3
 
 
 @pytest.mark.browser
@@ -60,7 +120,12 @@ def test_dark_state_markers_stay_solid_and_choices_keep_their_paint(browser_sess
     Active --> Merge
     Merge --> [*]
     """
-    svg = render_mermaid(browser_session, source, preset="archify").svg
+    svg = render_mermaid(
+        browser_session,
+        source,
+        preset="archify",
+        config={"themeVariables": {"lineColor": "#111111"}},
+    ).svg
     with browser_session.page({"/": f"<!doctype html>{svg}"}, color_scheme="dark") as page:
         marker = "rgb(148, 163, 184)"
         assert page.locator("circle.state-start").evaluate_all(_PAINT) == [[marker, marker]]
@@ -104,9 +169,8 @@ def test_dark_er_rows_alternate_and_keep_their_text_readable(
                     ["none", "none" if look == "handDrawn" else "rgb(238, 222, 187)"],
                 ]
             if look == "handDrawn":
-                assert page.locator(f".rough-node > .row-rect-{row} > path").evaluate_all(
-                    _PAINT
-                ) == [["none", color], ["none", "rgb(238, 222, 187)"]]
+                rough = page.locator(f".rough-node > .row-rect-{row} > path").evaluate_all(_PAINT)
+                assert rough == [["none", color], ["none", "rgb(238, 222, 187)"]]
         tag, paint = ("p", "color") if html_labels else ("text", "fill")
         label_colours = page.locator(f".attribute-name {tag}").evaluate_all(
             f"elements => elements.map(element => getComputedStyle(element).{paint})"

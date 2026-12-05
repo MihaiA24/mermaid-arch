@@ -106,55 +106,100 @@ _JS_HELPERS = r"""
     + '(?![\\w-])', 'i',
   );
 
-  // The exported SVG can change state on its own. Preserve the whole face when
-  // text-transform depends on state, generated content, or a CSS variable.
-  function conditionalTextTransform(rules, conditional = false) {
-    for (const rule of rules) {
-      const alternate = conditional || stateSelector.test(rule.selectorText ?? '');
-      const value = rule.style?.textTransform;
-      if (value && value !== 'none' && (alternate || value.includes('var('))) return true;
-      if (rule.cssRules && conditionalTextTransform(rule.cssRules, alternate
-          || rule instanceof CSSMediaRule || rule instanceof CSSContainerRule
-          || rule instanceof CSSKeyframesRule)) return true;
+  function hiddenText(element) {
+    if (getComputedStyle(element).visibility !== 'visible') return true;
+    for (let parent = element; parent; parent = parent.parentElement) {
+      const {display, contentVisibility} = getComputedStyle(parent);
+      if (display === 'none' || contentVisibility === 'hidden') return true;
     }
     return false;
   }
 
+  function scanFontRules(rules, states, state = '') {
+    for (const rule of rules) {
+      const mode = stateSelector.test(rule.selectorText ?? '') ? 'other' : state;
+      const style = rule.style;
+      const transform = style?.textTransform;
+      if (transform && (mode || transform.includes('var('))) states.transform = true;
+      if (mode === 'other' && style) {
+        states.visibility ||= Boolean(style.display || style.visibility || style.contentVisibility
+          || Array.prototype.some.call(style, n => n.startsWith('--')));
+      }
+      if (!rule.cssRules) continue;
+      const media = rule instanceof CSSMediaRule;
+      const scheme = media
+        && /^\(prefers-color-scheme:\s*(dark|light)\)$/i.test(rule.conditionText);
+      states.scheme ||= scheme;
+      const other = mode === 'other' || (media && !scheme) || rule instanceof CSSContainerRule
+        || rule instanceof CSSKeyframesRule;
+      scanFontRules(rule.cssRules, states, other ? 'other' : scheme ? 'scheme' : mode);
+    }
+  }
+
   // The mounted SVG serialized, the text it draws, and which --font faces drew that text.
-  async function finish(root, fontTag) {
+  async function finish(root, fontTag, sampleDark = false) {
     const text = [...root.querySelectorAll('text, foreignObject')]
       .map(element => element.textContent).join('');
     const svg = new XMLSerializer().serializeToString(root);
     const sheet = document.head.querySelector('style');
-    let usedFaces = [];
+    let supplied = [];
     if (sheet.textContent) {
       // Reset the eagerly loaded faces so only this SVG's layout can load them again.
       const previous = new Set(document.fonts);
       sheet.textContent = sheet.textContent;
-      const supplied = [...document.fonts].filter(face => !previous.has(face));
+      supplied = [...document.fonts].filter(face => !previous.has(face));
       await document.fonts.ready;
-      usedFaces = supplied.map(face => face.status === 'loaded');
     }
+    const faceUsage = () => supplied.map(face => face.status === 'loaded');
+    const usedFaces = faceUsage();
     // Mark one text element per font stack, after serializing: Python asks Chromium which
     // installed fonts drew each one.
     const stacks = new Set();
-    const used = usedFaces.includes(true);
-    const fullFace = used && [...root.querySelectorAll('style')]
-      .some(style => style.sheet && conditionalTextTransform(style.sheet.cssRules));
-    const collectTransforms = used && !fullFace;
-    let transformed = false;
+    const transformed = [];
     for (const element of root.querySelectorAll('text, text *, foreignObject *')) {
       const style = getComputedStyle(element);
       const drawn = [...element.childNodes]
         .some(node => node.nodeType === Node.TEXT_NODE && node.data.trim());
       if (!drawn) continue;
-      transformed ||= collectTransforms && style.textTransform !== 'none';
+      if (supplied.length && style.textTransform !== 'none') transformed.push(element);
       if (!stacks.has(style.fontFamily)) {
         stacks.add(style.fontFamily);
         element.setAttribute(fontTag, '');
       }
     }
-    return {svg, text, stacks: [...stacks], usedFaces, transformed, fullFace};
+    const states = {transform: false, visibility: false, scheme: false};
+    if (supplied.length) {
+      for (const {sheet} of root.querySelectorAll('style')) {
+        if (sheet) scanFontRules(sheet.cssRules, states);
+      }
+    }
+    // Sample actual layout rather than trying to trace visibility through CSS custom properties.
+    const candidates = states.scheme || states.visibility ? transformed.filter(hiddenText) : [];
+    // Hover, containers, and viewport rules can reveal text in a layout we can't sample here.
+    const fullFace = states.transform || (states.visibility && candidates.length > 0);
+    if (sampleDark && states.scheme && candidates.length) {
+      window.mermaidArchDarkFonts = async () => {
+        const revealed = candidates.filter(element => !hiddenText(element));
+        if (!revealed.length) return null;
+        const marked = new Set();
+        for (const element of revealed) {
+          const {fontFamily} = getComputedStyle(element);
+          stacks.add(fontFamily);
+          if (marked.has(fontFamily)) continue;
+          marked.add(fontFamily);
+          element.setAttribute(fontTag, '');
+        }
+        // Flush the new layout before waiting for fonts it needs. Keep the light faces loaded.
+        root.getBoundingClientRect();
+        await document.fonts.ready;
+        return {usedFaces: faceUsage(), stacks: [...stacks]};
+      };
+    }
+    return {
+      svg, text, stacks: [...stacks], usedFaces, fullFace,
+      transformed: usedFaces.includes(true) && transformed.length > 0 && !fullFace,
+      darkFonts: Boolean(window.mermaidArchDarkFonts),
+    };
   }
 
   // Mermaid's `.node circle, .node rect…` and neo `.node path` rules repaint label-icon
@@ -175,7 +220,7 @@ _JS_HELPERS = r"""
 
   // A key of role squares in the top-left corner, beside the title when there is room above
   // the diagram; otherwise the canvas grows upwards. Returns the roles that style nothing.
-  function addLegend(root, {items, arrows}, sampleDark = false) {
+  function addLegend(root, {items, arrows}, {sampleDark = false, archify = false} = {}) {
     const make = (name, attributes, parent) => {
       const element = document.createElementNS('http://www.w3.org/2000/svg', name);
       for (const [key, value] of Object.entries(attributes)) element.setAttribute(key, value);
@@ -186,6 +231,7 @@ _JS_HELPERS = r"""
     const samples = items.map(([role]) => {
       const selector = '.' + CSS.escape(role);
       const styled = root.querySelector('.node' + selector)
+        ?? root.querySelector('.rough-node' + selector)
         ?? root.querySelector('.pele-node' + selector) ?? root.querySelector(selector);
       return styled?.matches(shapes) ? styled : styled?.querySelector(shapes) ?? null;
     });
@@ -209,24 +255,30 @@ _JS_HELPERS = r"""
     });
     if (sampleDark && samples.some(Boolean)
         && /prefers-color-scheme|light-dark\(/i.test(root.querySelector('style')?.textContent)) {
-      // Sample the mounted diagram under dark media too. Leave paint the legend's CSS
-      // already changes alone, including Archify's own palette.
+      // These low-specificity declarations are fallbacks, not overrides for authored swatches.
       window.mermaidArchLegendDarkStyle = () => {
         const rules = [];
         for (const [index, [swatch]] of entries.entries()) {
-          if (!samples[index]) continue;
-          const sample = getComputedStyle(samples[index]);
+          const shape = samples[index];
+          if (!shape) continue;
+          const sample = getComputedStyle(shape);
           const existing = getComputedStyle(swatch);
-          const changed = paint.flatMap(name => {
-            const light = swatch.getAttribute(name);
-            const dark = sample.getPropertyValue(name);
-            return dark !== light && existing.getPropertyValue(name) === light
-              ? [`${name}:${dark}!important`] : [];
-          });
-          if (changed.length) {
-            rules.push(`#${CSS.escape(root.id)} .legend > g:nth-of-type(${index + 1}) > rect`
-              + `{${changed.join(';')}}`);
+          const rough = archify && shape.closest('.rough-node');
+          const palette = rough && getComputedStyle(rough);
+          const fallback = [];
+          const paintRules = [];
+          for (const name of paint) {
+            // RoughJS hatches with strokes; the wrapper has the actual palette.
+            const rolePaint = archify && name !== 'stroke-dasharray';
+            const dark = palette && rolePaint ? palette.getPropertyValue(`--${name}`)
+              : sample.getPropertyValue(name);
+            if (dark === existing.getPropertyValue(name)) continue;
+            if (rolePaint) fallback.push(`--key-${name}:${dark}`);
+            paintRules.push(`${name}:${dark}`);
           }
+          const group = `#${CSS.escape(root.id)} > .legend > g:nth-of-type(${index + 1})`;
+          if (fallback.length) rules.push(`:where(${group}){${fallback.join(';')}}`);
+          if (paintRules.length) rules.push(`:where(${group} > rect){${paintRules.join(';')}}`);
         }
         if (!rules.length) return '';
         const style = document.createElementNS(root.namespaceURI, 'style');
@@ -447,15 +499,47 @@ _RENDER = (
         const path = root.querySelector(`path[data-edge="true"][data-id="${CSS.escape(edge.id)}"]`);
         if (path) path.classList.add(...edge.classes);
       }
+      if (presetCSS && diagram.type === 'flowchart-v2' && root.querySelector('.rough-node')) {
+        // RoughJS bakes authored paint into the paths, where Archify needs separate hatch,
+        // outline and dash values. Leave each role value alone unless Mermaid styled it.
+        const paint = document.createElement('span').style;
+        const properties = [
+          ['fill', '--fill'], ['stroke', '--stroke'], ['stroke-dasharray', '--dash'],
+        ];
+        for (const vertex of diagram.db.getVertices().values()) {
+          const node = root.getElementById(`${id}-${vertex.domId}`);
+          if (!node?.classList.contains('rough-node')) continue;
+          if (vertex.type === 'datastore' || vertex.type === 'data-store') {
+            node.classList.add('archify-datastore');
+          }
+          const compiled = diagram.db.getCompiledStyles(['default', 'node', ...vertex.classes]);
+          if (!compiled.length && !vertex.styles.length) continue;
+          paint.cssText = [...compiled, ...vertex.styles].join(';');
+          for (const [property, variable] of properties) {
+            const value = paint.getPropertyValue(property);
+            if (value) node.style.setProperty(variable, value);
+          }
+          if (paint.stroke === 'none') node.classList.add('archify-no-outline');
+        }
+      } else if (presetCSS && diagram.type === 'stateDiagram') {
+        // Forks and joins use an unclassed RoughJS group, just like choices.
+        diagram.db.extract(diagram.db.getRootDocV2());
+        for (const {shape, domId} of diagram.db.getData().nodes) {
+          if (shape === 'fork' || shape === 'join') {
+            root.getElementById(`${id}-${domId}`)?.classList.add('archify-fork-join');
+          }
+        }
+      }
       if (brandIcons) keepIconColours(root);
       await document.fonts.ready;
-      const unusedRoles = legend ? addLegend(root, legend, true) : [];
+      const unusedRoles = legend
+        ? addLegend(root, legend, {sampleDark: true, archify: Boolean(presetCSS)}) : [];
       pruneStyles(root);
       roundNumbers(root);
       return {
         ok: true, layout, replacedCSS, unusedRoles,
         darkLegend: Boolean(window.mermaidArchLegendDarkStyle),
-        ...(await finish(root, fontTag))
+        ...(await finish(root, fontTag, true))
       };
     } catch (e) {
       return {ok: false, message: String(e.message || e), line: e.hash?.loc?.first_line};
@@ -528,10 +612,23 @@ def render_mermaid(
             result = page.wait_for_function(
                 "() => window.mermaidArchResult", timeout=MERMAID_TIMEOUT_SECONDS * 1000
             ).json_value()
-            fonts = _fonts(page, result) if result["ok"] else ()
-            if result.get("darkLegend"):
+            fonts, drawn_text = (
+                _fonts(page, capture_text=result["transformed"]) if result["ok"] else ((), "")
+            )
+            if result.get("darkLegend") or result.get("darkFonts"):
                 page.emulate_media(color_scheme="dark")
-                style = page.evaluate("window.mermaidArchLegendDarkStyle()")
+                style = (
+                    page.evaluate("window.mermaidArchLegendDarkStyle()")
+                    if result.get("darkLegend")
+                    else None
+                )
+                if result.get("darkFonts"):
+                    dark = page.evaluate("window.mermaidArchDarkFonts()")
+                    if dark and any(dark["usedFaces"]):
+                        dark_fonts, dark_text = _fonts(page, capture_text=not result["fullFace"])
+                        drawn_text += dark_text
+                        fonts = tuple(sorted(set(fonts).union(dark_fonts)))
+                        result.update(dark)
                 page.emulate_media(color_scheme="light")
                 if style:
                     result["svg"] = result["svg"].removesuffix("</svg>") + style + "</svg>"
@@ -603,7 +700,7 @@ def render_mermaid(
             )
         )
     diagnostics += _unused_roles(result["unusedRoles"], legend_line)
-    svg = _finish_svg(result, faces, diagnostics)
+    svg = _finish_svg(result, faces, drawn_text, diagnostics)
     return SvgResult(svg, tuple(diagnostics), modified, fonts)
 
 
@@ -631,6 +728,9 @@ def _icon_references(source: str) -> dict[str, list[tuple[str, str, int]]]:
     return references
 
 
+type _FontFace = tuple[Path, bytes, str, str, str]
+
+
 def _assets(
     references: Mapping[str, Sequence[tuple[str, str, int]]],
     icon_packs: Mapping[str, str] | None,
@@ -638,7 +738,7 @@ def _assets(
 ) -> tuple[
     dict[str, dict[str, Any]],
     dict[str, bytes | str | Path],
-    list[tuple[Path, bytes, str, str, str]],
+    list[_FontFace],
     dict[str, int | None],
 ]:
     """Load what a render page needs, raising every problem found at once.
@@ -650,7 +750,7 @@ def _assets(
     served = {**FONT_AWESOME_PACKS, **(icon_packs or {})}
     problems: list[Diagnostic] = []
     routes: dict[str, bytes | str | Path] = {}
-    faces: list[tuple[Path, bytes, str, str, str]] = []
+    faces: list[_FontFace] = []
     declared: list[str] = []
     for path in font_files:
         try:
@@ -734,7 +834,8 @@ def _unused_roles(roles: Sequence[str], legend_line: int | None) -> list[Diagnos
 
 def _finish_svg(
     result: Mapping[str, Any],
-    faces: Sequence[tuple[Path, bytes, str, str, str]],
+    faces: Sequence[_FontFace],
+    drawn_text: str,
     diagnostics: list[Diagnostic],
 ) -> str:
     """The page's SVG one element per line, embedding the --font faces its text used.
@@ -750,16 +851,18 @@ def _finish_svg(
     }
     embedded: list[str] = []
     text = result["text"]
-    subset_text = None if result["fullFace"] else text
-    for (path, data, family, weight, style), used in zip(faces, result["usedFaces"], strict=True):
+    subset_text = None if result["fullFace"] else text + drawn_text
+    for face, used in zip(faces, result["usedFaces"], strict=True):
         # shortcut: each face is cut to all the drawn text, not its own glyphs; split per face
         # if embedded fonts dominate SVG size.
         if used and text:
             try:
-                embedded.append(_embedded_face(path, data, family, weight, style, subset_text))
+                embedded.append(_embedded_face(face, subset_text))
             except DiagramError as exc:
                 diagnostics.extend(exc.diagnostics)
-        elif family.lower() not in named:
+            continue
+        path, _, family, weight, style = face
+        if family.lower() not in named:
             diagnostics.append(
                 warning(
                     "mermaid/font-unused",
@@ -840,10 +943,9 @@ def _font_face(family: str, weight: str, style: str, source: str) -> str:
     return f'@font-face{{font-family:"{name}";font-weight:{weight};font-style:{style};{source}}}'
 
 
-def _embedded_face(
-    path: Path, body: bytes, family: str, weight: str, style: str, text: str | None
-) -> str:
+def _embedded_face(face: _FontFace, text: str | None) -> str:
     """A WOFF2 @font-face containing the glyphs of `text`, or the whole font if None."""
+    path, body, family, weight, style = face
     source_data, data = io.BytesIO(body), io.BytesIO()
     try:
         # A fresh timestamp would change every render.
@@ -934,30 +1036,27 @@ def _bundle() -> str:
     return (files("mermaid_arch") / "assets" / "mermaid.min.js").read_text(encoding="utf-8")
 
 
-def _fonts(page: Page, result: dict[str, Any]) -> tuple[str, ...]:
-    """Include Chromium's transformed text in the subset and report the fonts it drew."""
+def _fonts(page: Page, *, capture_text: bool) -> tuple[tuple[str, ...], str]:
+    """Report the fonts Chromium drew and, when needed, the transformed text it drew."""
+    drawn_text = ""
     cdp = page.context.new_cdp_session(page)
     try:
-        if result["transformed"]:
-            # Keep source glyphs too, in case the export later stops applying the transform.
+        if capture_text:
             snapshot = cdp.send("DOMSnapshot.captureSnapshot", {"computedStyles": []})
             strings = snapshot["strings"]
-            result["text"] += "".join(
+            drawn_text = "".join(
                 strings[index] for index in snapshot["documents"][0]["layout"]["text"] if index >= 0
             )
         cdp.send("DOM.enable")
         cdp.send("CSS.enable")
         root = cdp.send("DOM.getDocument")["root"]["nodeId"]
         nodes = cdp.send("DOM.querySelectorAll", {"nodeId": root, "selector": f"[{_FONT_TAG}]"})
-        return tuple(
-            sorted(
-                {
-                    font["familyName"]
-                    for node in nodes["nodeIds"]
-                    for font in cdp.send("CSS.getPlatformFontsForNode", {"nodeId": node})["fonts"]
-                }
-            )
-        )
+        names = {
+            font["familyName"]
+            for node in nodes["nodeIds"]
+            for font in cdp.send("CSS.getPlatformFontsForNode", {"nodeId": node})["fonts"]
+        }
+        return tuple(sorted(names)), drawn_text
     finally:
         cdp.detach()
 

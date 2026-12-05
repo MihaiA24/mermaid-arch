@@ -35,16 +35,18 @@
     --shadow: rgba(0, 0, 0, .2);
     --fill: #1e293b;
   }
-  .node .label text, .cluster-label text, .edgeLabel text { fill: var(--muted) !important; }
+  .node .label text, .cluster-label text, .edgeLabel text,
+  :root.flowchart .rough-node .label text { fill: var(--muted) !important; }
+  :root.flowchart .rough-node .nodeLabel p { color: var(--muted) !important; }
+  :root.flowchart .rough-node .nodeLabel b { color: var(--text); }
   .edgeLabel rect.background { fill: var(--bg) !important; }
-  /* Forks and joins have no shape class; match the base theme's solid paint, not choices. */
   :root.statediagram .node > circle.state-start,
-  :root.statediagram .statediagram-state > g:not([class]) > path[fill="#0b0b0b"][stroke="none"] {
+  :root.statediagram .archify-fork-join > g > path[stroke="none"] {
     fill: var(--slate) !important;
   }
   :root.statediagram .node > circle.state-start,
   :root.statediagram .node > g.state-start > path,
-  :root.statediagram .statediagram-state > g:not([class]) > path[stroke="#0b0b0b"][fill="none"] {
+  :root.statediagram .archify-fork-join > g > path[fill="none"] {
     stroke: var(--slate) !important;
   }
   :root.erDiagram .row-rect-odd { --row-fill: var(--lane-fill); }
@@ -64,15 +66,23 @@
     background: #e2e8f0; border-radius: 3px; box-shadow: 0 0 0 2px #e2e8f0;
   }
 }
-.actor { --stroke: var(--slate); --fill: var(--slate-fill); }
-.app { --stroke: var(--blue); --fill: var(--blue-fill); }
-.sec { --stroke: var(--teal); --fill: var(--teal-fill); }
-.data { --stroke: var(--violet); --fill: var(--violet-fill); }
-.ext { --stroke: var(--slate); --fill: var(--slate-fill); }
-.danger { --stroke: var(--rose); --fill: var(--rose-fill); }
-.new { --stroke: var(--amber); --fill: var(--amber-fill); --dash: 6 4; }
-.later { --stroke: var(--amber); --fill: var(--lane-fill); --dash: 2 4; }
-.planned { --stroke: var(--slate); --fill: transparent; --dash: 4 4; --text: var(--muted); }
+/* Sampled legend paint replaces the default palette, not a swatch's explicit --fill/--stroke. */
+.actor { --stroke: var(--key-stroke, var(--slate)); --fill: var(--key-fill, var(--slate-fill)); }
+.app { --stroke: var(--key-stroke, var(--blue)); --fill: var(--key-fill, var(--blue-fill)); }
+.sec { --stroke: var(--key-stroke, var(--teal)); --fill: var(--key-fill, var(--teal-fill)); }
+.data { --stroke: var(--key-stroke, var(--violet)); --fill: var(--key-fill, var(--violet-fill)); }
+.ext { --stroke: var(--key-stroke, var(--slate)); --fill: var(--key-fill, var(--slate-fill)); }
+.danger { --stroke: var(--key-stroke, var(--rose)); --fill: var(--key-fill, var(--rose-fill)); }
+.new {
+  --stroke: var(--key-stroke, var(--amber)); --fill: var(--key-fill, var(--amber-fill)); --dash: 6 4;
+}
+.later {
+  --stroke: var(--key-stroke, var(--amber)); --fill: var(--key-fill, var(--lane-fill)); --dash: 2 4;
+}
+.planned {
+  --stroke: var(--key-stroke, var(--slate)); --fill: var(--key-fill, transparent);
+  --dash: 4 4; --text: var(--muted);
+}
 /* Every node outline, rect or not: some shapes draw it as groups of fill and stroke paths, rims
    and bars. Plain `text` (`rect.text`) stays borderless, as Mermaid draws it. The separate
    start, fork and join markers stay solid instead of taking the node box fill. */
@@ -81,15 +91,20 @@
   fill: var(--fill) !important; stroke: var(--stroke) !important; stroke-width: 1.5px !important;
   stroke-dasharray: var(--dash) !important;
 }
-/* Rough shapes draw the hatch before the outline (or alone in the data store body). */
+/* Rough shapes draw the hatch before the outline, or alone when the shape has no outline.
+   The datastore body loses its outline when Mermaid inserts two rails after the label. */
 :root.flowchart .rough-node:has(> .label) > g:not(.label) path[fill="none"] {
-  stroke: var(--stroke) !important; stroke-dasharray: var(--dash) !important;
+  fill: none !important; stroke: var(--stroke) !important; stroke-dasharray: var(--dash) !important;
 }
-:root.flowchart .rough-node:has(> .label) > g:not(.label) path[fill="none"]:has(+ path),
-:root.flowchart .rough-node > g.label-container > path[fill="none"][stroke-width="1.5"]:only-child {
+:root.flowchart .rough-node:has(> .label) > g:not(.label) path[fill="none"]:not([stroke="none"]):has(+ path),
+:root.flowchart .rough-node.archify-no-outline:has(> .label) > g:not(.label) path[fill="none"]:not([stroke="none"]):only-child,
+:root.flowchart .rough-node.archify-datastore > g.label-container:has(+ .label + g + g) > path[fill="none"]:not([stroke="none"]):only-child {
   stroke: var(--fill) !important; stroke-dasharray: none !important;
 }
 :root.flowchart .rough-node:has(> .label) > g:not(.label) path[stroke="none"] {
+  stroke: none !important;
+}
+:root.flowchart .rough-node:has(> .label) > g:not(.label) path[stroke="none"]:not([fill="none"]) {
   fill: var(--fill) !important;
 }
 /* The inner disc of a stop or end-state marker stays solid. */

@@ -19,7 +19,23 @@ from mermaid_arch.mermaid import render_mermaid
 
 @pytest.mark.browser
 @pytest.mark.parametrize(
-    ("html_labels", "state"), [(True, None), (False, None), (True, "dark"), (False, "hover")]
+    ("html_labels", "state"),
+    [
+        (True, None),
+        (False, None),
+        (True, "color"),
+        (True, "edge-display"),
+        (True, "dark"),
+        (False, "hover"),
+        (True, "light-reset"),
+        (False, "light-reset"),
+        (True, "dark-reveal"),
+        (False, "dark-reveal"),
+        (True, "dark-variable-reveal"),
+        (False, "dark-variable-reveal"),
+        (True, "dark-face"),
+        (False, "dark-face"),
+    ],
 )
 def test_embedded_font_covers_transformed_labels(
     browser_session, tmp_path: Path, html_labels: bool, state: str | None
@@ -34,22 +50,50 @@ def test_embedded_font_covers_transformed_labels(
     label = ".nodeLabel" if html_labels else "text"
     node = ".node:hover" if state == "hover" else ".node"
     css = f"{node} {label} {{ text-transform: uppercase; user-select: none; }}"
+    graph = "flowchart LR\n a[straße]"
+    expected = set(map(ord, "straßeSTRASSE"))
     if state == "dark":
         css = "@media (prefers-color-scheme: dark) { " + css + " }"
+    elif state == "light-reset":
+        css += (
+            f"@media (prefers-color-scheme: light) {{ .node {label} {{ text-transform: none; }} }}"
+        )
+    elif state in ("dark-reveal", "dark-variable-reveal", "dark-face"):
+        graph += "\n b[xyz]:::night"
+        hidden, revealed = "none", "display: inline;"
+        if state == "dark-variable-reveal":
+            hidden, revealed = "var(--night, none)", "--night: inline;"
+        css += (
+            f".node.night {{ display: {hidden}; }} "
+            f"@media (prefers-color-scheme: dark) {{ .node.night {{ {revealed} }} }}"
+        )
+        if state == "dark-face":
+            css += f".node:not(.night) {label} {{ font-family: sans-serif; }}"
+        expected.update(map(ord, "xyzXYZ"))
+    elif state == "color":
+        css += "@media (prefers-color-scheme: dark) { .node { fill: black; } }"
+    elif state == "edge-display":
+        graph += "\n a --> a"
+        css += "@media (prefers-color-scheme: dark) { .flowchart-link { display: none; } }"
     result = render_mermaid(
         browser_session,
-        "flowchart LR\n a[straße]",
+        graph,
         config={"fontFamily": '"Test & Face"', "htmlLabels": html_labels, "themeCSS": css},
-        font_files=[path],
+        font_files=[path, _font(tmp_path / "unused-italic.ttf", italic=True)],
     )
 
-    assert result.fonts == ("Test & Face",)
+    if state == "dark-face":
+        assert "Test & Face" in result.fonts
+    else:
+        assert result.fonts == ("Test & Face",)
+    [diagnostic] = result.warnings
+    assert diagnostic.code == "mermaid/font-unused"
+    assert "unused-italic.ttf" in diagnostic.message
     [encoded] = re.findall(r"data:font/woff2;base64,([A-Za-z0-9+/=]+)", result.svg)
     with TTFont(io.BytesIO(base64.b64decode(encoded))) as embedded:
         cmap = embedded.getBestCmap()
-    expected = set(map(ord, "straßeSTRASSE"))
     assert expected <= cmap.keys()
-    if state is None:
+    if state not in ("dark", "hover", "light-reset"):
         assert cmap.keys() == expected
 
 

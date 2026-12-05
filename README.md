@@ -173,10 +173,12 @@ label-icon paths.
 
 Text is laid out with the fonts installed on the rendering machine. `--font FILE`, once per
 weight or style, lays it out with that TTF, OTF, WOFF or WOFF2 file instead, and embeds the
-glyphs used in the SVG as WOFF2, so it looks the same where the font is not installed. If CSS
-can change `text-transform` in the exported diagram, the full face is embedded. Name the font's
-family in `fontFamily`, in the `--config` file for Pele. If you set
-`themeVariables.fontFamily`, it takes precedence, so name the family there too. A font file
+glyphs used in the SVG as WOFF2, so it looks the same where the font is not installed.
+Mermaid also samples dark mode when a colour-scheme rule can reveal a hidden label with a
+static `text-transform`. Used faces are embedded in full if CSS can change `text-transform`
+or other conditions can change the visibility of transformed text. Name the font's family in
+`fontFamily`, in the `--config` file for Pele.
+If you set `themeVariables.fontFamily`, it takes precedence, so name the family there too. A font file
 Chromium does not use is reported as `mermaid/font-unused` and left out of the SVG.
 
 ### Checked delivery

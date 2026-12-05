@@ -268,7 +268,9 @@ def render_pele(
             result = page.wait_for_function(
                 "() => window.mermaidArchResult", timeout=MERMAID_TIMEOUT_SECONDS * 1000
             ).json_value()
-            fonts = _fonts(page, result) if result["ok"] else ()
+            fonts, drawn_text = (
+                _fonts(page, capture_text=result["transformed"]) if result["ok"] else ((), "")
+            )
     except PlaywrightTimeoutError:
         raise DiagramError(
             error(
@@ -283,7 +285,7 @@ def render_pele(
         raise DiagramError(_failure(result))
     diagnostics = _ignored(source, config)
     diagnostics += _unused_roles(result["unusedRoles"], legend_line)
-    svg = _finish_svg(result, faces, diagnostics)
+    svg = _finish_svg(result, faces, drawn_text, diagnostics)
     return SvgResult(svg, tuple(diagnostics), modified, fonts)
 
 
