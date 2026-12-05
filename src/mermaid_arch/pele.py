@@ -268,7 +268,7 @@ def render_pele(
             result = page.wait_for_function(
                 "() => window.mermaidArchResult", timeout=MERMAID_TIMEOUT_SECONDS * 1000
             ).json_value()
-            fonts = _fonts(page) if result["ok"] else ()
+            fonts = _fonts(page, result) if result["ok"] else ()
     except PlaywrightTimeoutError:
         raise DiagramError(
             error(

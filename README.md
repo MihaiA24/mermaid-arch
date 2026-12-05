@@ -168,12 +168,14 @@ brands. Label icons keep their own colours, as icon shapes do; `--monochrome-ico
 icons in the text colour, Mermaid's default, and under Pele icon shapes too. Under
 `--preset archify`, a single-colour icon takes its node's role colour, with or without the
 flag, and in dark mode a logo sits on a light chip; under Mermaid, a multicolour logo is black
-with the flag.
+with the flag. The flag preserves Mermaid's own look, including neo's border stroke on some
+label-icon paths.
 
 Text is laid out with the fonts installed on the rendering machine. `--font FILE`, once per
-weight or style, lays it out with that TTF, OTF, WOFF or WOFF2 file instead, and embeds a
-WOFF2 subset of the glyphs used in the SVG, so it looks the same where the font is not
-installed. Name the font's family in `fontFamily`, in the `--config` file for Pele. If you set
+weight or style, lays it out with that TTF, OTF, WOFF or WOFF2 file instead, and embeds the
+glyphs used in the SVG as WOFF2, so it looks the same where the font is not installed. If CSS
+can change `text-transform` in the exported diagram, the full face is embedded. Name the font's
+family in `fontFamily`, in the `--config` file for Pele. If you set
 `themeVariables.fontFamily`, it takes precedence, so name the family there too. A font file
 Chromium does not use is reported as `mermaid/font-unused` and left out of the SVG.
 
@@ -194,7 +196,7 @@ files are staged beside their destinations and each replacement is atomic. Sever
 not a filesystem transaction: an I/O failure during replacement can leave a partially updated
 set. Exit codes: `0` success (warnings allowed), `1` rendering failure, `2` invalid invocation.
 In a batch, each `options/ignored` warning appears once, on the first source it applies to;
-`--watch` repeats it on every rebuild.
+`--watch` reports it once per rebuild of a source, even if the source has multiple blocks.
 
 On one machine a source renders to the same bytes every time: Pele draws deterministically,
 Mermaid's random ids are seeded and PDFs carry no timestamps. `render --verify` relies on that:
@@ -250,19 +252,7 @@ Explicit `classDef` and `style` colours stay as written in dark mode, under both
 Under Mermaid, `--preset archify` styles flowcharts and sequence diagrams fully, and state
 diagrams except the `<<choice>>` diamond. In class, ER, requirement, mindmap, kanban and block
 diagrams, some parts such as dividers keep the theme's colours.
-Issue [#2](https://github.com/MihaiA24/mermaid-arch/issues/2) tracks these gaps:
 
-- `look: handDrawn` under `--preset archify` leaves nodes uncoloured.
-- Dropping unused CSS can remove a `themeCSS` rule that uses `:not(.x:hover)`.
-- `--font` subsets ignore `text-transform`: where the font is not installed, text whose case
-  `themeCSS` changes can draw glyphs the embedded subset left out.
-- A `--font` file that Chromium accepts but fontTools cannot subset stops the whole batch,
-  not just its source.
-- `--watch` on a Markdown file repeats `options/ignored` once per diagram block on each rebuild.
-- Legend squares copy node colours at render time, so custom dark-mode CSS on nodes does not
-  recolour them. `--preset archify` is not affected.
-- In dark mode under `--preset archify`, a state diagram's start dot and fork bar stay
-  near-black on the dark canvas, and ER attribute rows keep light fills under light text.
 - A gantt chart takes the render date as today: it draws a today line there and starts a first
   task that has no start date on it, so its output changes from day to day. For `--verify`, date
   the first task and set `todayMarker off`.

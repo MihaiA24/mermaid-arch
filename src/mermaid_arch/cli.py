@@ -72,7 +72,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             verify=args.verify,
         )
         if args.watch:
-            return _watch(args.sources, partial(_rerender, args, command, formats, render))
+            return _watch(
+                args.sources,
+                lambda path: _rerender(args, command, formats, partial(render, warned=set()), path),
+            )
         render = partial(render, warned=set())
         results = [_run(item, render, args) for item in plan]
     ok = all(result.ok for result in results)

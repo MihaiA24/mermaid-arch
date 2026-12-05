@@ -100,6 +100,26 @@ _JS_HELPERS = r"""
     };
   }
 
+  const stateSelector = new RegExp(
+    '::|:(?:active|checked|disabled|enabled|focus(?:-visible|-within)?|hover|indeterminate'
+    + '|open|placeholder-shown|popover-open|target|visited|before|after|first-line|first-letter)'
+    + '(?![\\w-])', 'i',
+  );
+
+  // The exported SVG can change state on its own. Preserve the whole face when
+  // text-transform depends on state, generated content, or a CSS variable.
+  function conditionalTextTransform(rules, conditional = false) {
+    for (const rule of rules) {
+      const alternate = conditional || stateSelector.test(rule.selectorText ?? '');
+      const value = rule.style?.textTransform;
+      if (value && value !== 'none' && (alternate || value.includes('var('))) return true;
+      if (rule.cssRules && conditionalTextTransform(rule.cssRules, alternate
+          || rule instanceof CSSMediaRule || rule instanceof CSSContainerRule
+          || rule instanceof CSSKeyframesRule)) return true;
+    }
+    return false;
+  }
+
   // The mounted SVG serialized, the text it draws, and which --font faces drew that text.
   async function finish(root, fontTag) {
     const text = [...root.querySelectorAll('text, foreignObject')]
@@ -118,16 +138,23 @@ _JS_HELPERS = r"""
     // Mark one text element per font stack, after serializing: Python asks Chromium which
     // installed fonts drew each one.
     const stacks = new Set();
+    const used = usedFaces.includes(true);
+    const fullFace = used && [...root.querySelectorAll('style')]
+      .some(style => style.sheet && conditionalTextTransform(style.sheet.cssRules));
+    const collectTransforms = used && !fullFace;
+    let transformed = false;
     for (const element of root.querySelectorAll('text, text *, foreignObject *')) {
-      const family = getComputedStyle(element).fontFamily;
+      const style = getComputedStyle(element);
       const drawn = [...element.childNodes]
         .some(node => node.nodeType === Node.TEXT_NODE && node.data.trim());
-      if (drawn && !stacks.has(family)) {
-        stacks.add(family);
+      if (!drawn) continue;
+      transformed ||= collectTransforms && style.textTransform !== 'none';
+      if (!stacks.has(style.fontFamily)) {
+        stacks.add(style.fontFamily);
         element.setAttribute(fontTag, '');
       }
     }
-    return {svg, text, stacks: [...stacks], usedFaces};
+    return {svg, text, stacks: [...stacks], usedFaces, transformed, fullFace};
   }
 
   // Mermaid's `.node circle, .node rect…` and neo `.node path` rules repaint label-icon
@@ -148,13 +175,14 @@ _JS_HELPERS = r"""
 
   // A key of role squares in the top-left corner, beside the title when there is room above
   // the diagram; otherwise the canvas grows upwards. Returns the roles that style nothing.
-  function addLegend(root, {items, arrows}) {
+  function addLegend(root, {items, arrows}, sampleDark = false) {
     const make = (name, attributes, parent) => {
       const element = document.createElementNS('http://www.w3.org/2000/svg', name);
       for (const [key, value] of Object.entries(attributes)) element.setAttribute(key, value);
       return parent.appendChild(element);
     };
     const shapes = 'rect, path, polygon, circle, ellipse';
+    const paint = ['fill', 'stroke', 'stroke-dasharray'];
     const samples = items.map(([role]) => {
       const selector = '.' + CSS.escape(role);
       const styled = root.querySelector('.node' + selector)
@@ -171,7 +199,7 @@ _JS_HELPERS = r"""
       const swatch = make('rect', {width: square, height: square, rx: 2}, group);
       if (samples[index]) {
         const style = getComputedStyle(samples[index]);
-        for (const name of ['fill', 'stroke', 'stroke-dasharray']) {
+        for (const name of paint) {
           swatch.setAttribute(name, style.getPropertyValue(name));
         }
       }
@@ -179,6 +207,33 @@ _JS_HELPERS = r"""
       text.textContent = label;
       return [swatch, text];
     });
+    if (sampleDark && samples.some(Boolean)
+        && /prefers-color-scheme|light-dark\(/i.test(root.querySelector('style')?.textContent)) {
+      // Sample the mounted diagram under dark media too. Leave paint the legend's CSS
+      // already changes alone, including Archify's own palette.
+      window.mermaidArchLegendDarkStyle = () => {
+        const rules = [];
+        for (const [index, [swatch]] of entries.entries()) {
+          if (!samples[index]) continue;
+          const sample = getComputedStyle(samples[index]);
+          const existing = getComputedStyle(swatch);
+          const changed = paint.flatMap(name => {
+            const light = swatch.getAttribute(name);
+            const dark = sample.getPropertyValue(name);
+            return dark !== light && existing.getPropertyValue(name) === light
+              ? [`${name}:${dark}!important`] : [];
+          });
+          if (changed.length) {
+            rules.push(`#${CSS.escape(root.id)} .legend > g:nth-of-type(${index + 1}) > rect`
+              + `{${changed.join(';')}}`);
+          }
+        }
+        if (!rules.length) return '';
+        const style = document.createElementNS(root.namespaceURI, 'style');
+        style.textContent = `@media (prefers-color-scheme: dark) {${rules.join('')}}`;
+        return new XMLSerializer().serializeToString(style);
+      };
+    }
     const note = arrows ? make('text', {'font-size': 11}, legend) : null;
     if (note) note.textContent = arrows;
     const columns = items.length > 4 ? 2 : 1;
@@ -230,44 +285,53 @@ _JS_HELPERS = r"""
   }
 
   // Mermaid ships the CSS of everything its diagram type can draw. Keep the rules that match
-  // an element here, counting a :hover or ::before rule as its element's; keep at-rules.
+  // an element here. Keep dynamic selectors intact: removing :hover inside :not() can
+  // turn a live selector into one that never matches.
   function pruneStyles(root) {
-    const pseudos = ['hover', 'active', 'focus', 'focus-visible', 'focus-within', 'visited',
-                     'target', 'before', 'after', 'first-line', 'first-letter', 'selection',
-                     'placeholder', 'marker'];
-    const state = new RegExp('::?(?:' + pseudos.join('|') + ')(?![\\w-])', 'g');
     const live = selectors => {
-      const plain = selectors.replace(state, '');
+      if (stateSelector.test(selectors)) return true;
       try {
-        return root.matches(plain) || root.querySelector(plain) !== null;
+        return root.matches(selectors) || root.querySelector(selectors) !== null;
       } catch {
         return true;
       }
     };
     // The CSS without dead rules, or null when it does not parse as balanced blocks.
     const prune = css => {
-      let kept = '', start = 0, open = 0, depth = 0, quote = '';
+      let kept = '', start = 0, open = 0, depth = 0, quote = '', head = '', chunk = 0;
       for (let i = 0; i < css.length; i++) {
         const c = css[i];
         if (c === '\\') { i++; continue; }
         if (quote) { if (c === quote) quote = ''; continue; }
+        if (c === '/' && css[i + 1] === '*') {
+          const end = css.indexOf('*/', i + 2);
+          if (end < 0) return null;
+          if (depth === 0) {
+            head += css.slice(chunk, i);
+            chunk = end + 2;
+          }
+          i = end + 1;
+          continue;
+        }
         if (c === '"' || c === "'") quote = c;
         else if (c === '{') { if (depth++ === 0) open = i; }
         else if (c === '}') {
           if (--depth < 0) return null;
           if (depth > 0) continue;
-          const prelude = css.slice(start, open).trim();
-          if (/^@(?:media|supports)\b/.test(prelude)) {
+          const prelude = (head + css.slice(chunk, open)).trim();
+          if (/^@(?:media|supports)\b/i.test(prelude)) {
             const inner = prune(css.slice(open + 1, i));
             if (inner === null) return null;
             if (inner.trim()) kept += css.slice(start, open + 1) + inner + '}';
           } else if (prelude.startsWith('@') || live(prelude)) {
             kept += css.slice(start, i + 1);
           }
-          start = i + 1;
+          start = chunk = i + 1;
+          head = '';
         } else if (c === ';' && depth === 0) {
           kept += css.slice(start, i + 1);
-          start = i + 1;
+          start = chunk = i + 1;
+          head = '';
         }
       }
       return depth === 0 && !quote ? kept + css.slice(start) : null;
@@ -385,11 +449,12 @@ _RENDER = (
       }
       if (brandIcons) keepIconColours(root);
       await document.fonts.ready;
-      const unusedRoles = legend ? addLegend(root, legend) : [];
+      const unusedRoles = legend ? addLegend(root, legend, true) : [];
       pruneStyles(root);
       roundNumbers(root);
       return {
         ok: true, layout, replacedCSS, unusedRoles,
+        darkLegend: Boolean(window.mermaidArchLegendDarkStyle),
         ...(await finish(root, fontTag))
       };
     } catch (e) {
@@ -463,7 +528,13 @@ def render_mermaid(
             result = page.wait_for_function(
                 "() => window.mermaidArchResult", timeout=MERMAID_TIMEOUT_SECONDS * 1000
             ).json_value()
-            fonts = _fonts(page) if result["ok"] else ()
+            fonts = _fonts(page, result) if result["ok"] else ()
+            if result.get("darkLegend"):
+                page.emulate_media(color_scheme="dark")
+                style = page.evaluate("window.mermaidArchLegendDarkStyle()")
+                page.emulate_media(color_scheme="light")
+                if style:
+                    result["svg"] = result["svg"].removesuffix("</svg>") + style + "</svg>"
     except PlaywrightTimeoutError:
         raise DiagramError(
             error(
@@ -668,7 +739,8 @@ def _finish_svg(
 ) -> str:
     """The page's SVG one element per line, embedding the --font faces its text used.
 
-    Appends a warning to `diagnostics` for each face no text used.
+    Appends a warning to `diagnostics` for each face no text used. If a subset fails,
+    raises all findings for this source rather than returning an SVG missing its fonts.
     """
     svg = _ELEMENT_BREAK.sub(lambda m: m[1] or ">\n", result["svg"])
     named = {
@@ -677,11 +749,16 @@ def _finish_svg(
         for family in stack.split(",")
     }
     embedded: list[str] = []
+    text = result["text"]
+    subset_text = None if result["fullFace"] else text
     for (path, data, family, weight, style), used in zip(faces, result["usedFaces"], strict=True):
         # shortcut: each face is cut to all the drawn text, not its own glyphs; split per face
         # if embedded fonts dominate SVG size.
-        if used and result["text"]:
-            embedded.append(_embedded_face(data, family, weight, style, result["text"]))
+        if used and text:
+            try:
+                embedded.append(_embedded_face(path, data, family, weight, style, subset_text))
+            except DiagramError as exc:
+                diagnostics.extend(exc.diagnostics)
         elif family.lower() not in named:
             diagnostics.append(
                 warning(
@@ -699,6 +776,8 @@ def _finish_svg(
                     "so it is not embedded",
                 )
             )
+    if any(d.severity == "error" for d in diagnostics):
+        raise DiagramError(*diagnostics)
     if embedded:
         # The root element is the first line; the faces go before the renderer's own <style>.
         head, _, rest = svg.partition("\n")
@@ -761,16 +840,29 @@ def _font_face(family: str, weight: str, style: str, source: str) -> str:
     return f'@font-face{{font-family:"{name}";font-weight:{weight};font-style:{style};{source}}}'
 
 
-def _embedded_face(body: bytes, family: str, weight: str, style: str, text: str) -> str:
-    """An @font-face carrying the glyphs of `text` from the supplied font bytes as WOFF2."""
-    subsetter = subset.Subsetter(subset.Options())
-    subsetter.populate(text=text)
-    # A fresh timestamp would change every render.
-    data = io.BytesIO()
-    with TTFont(io.BytesIO(body), recalcTimestamp=False) as font:
-        subsetter.subset(font)
-        font.flavor = "woff2"
-        font.save(data)
+def _embedded_face(
+    path: Path, body: bytes, family: str, weight: str, style: str, text: str | None
+) -> str:
+    """A WOFF2 @font-face containing the glyphs of `text`, or the whole font if None."""
+    source_data, data = io.BytesIO(body), io.BytesIO()
+    try:
+        # A fresh timestamp would change every render.
+        with TTFont(source_data, recalcTimestamp=False) as font:
+            if text is not None:
+                subsetter = subset.Subsetter(subset.Options())
+                subsetter.populate(text=text)
+                subsetter.subset(font)
+            font.flavor = "woff2"
+            font.save(data)
+    except Exception as exc:  # fontTools raises many types for malformed font tables
+        detail = str(exc) or type(exc).__name__
+        raise DiagramError(
+            error("mermaid/font-subset", f"cannot embed {path} as WOFF2: {detail}")
+        ) from None
+    encoded = base64.b64encode(data.getvalue()).decode()
+    source = f'src:url(data:font/woff2;base64,{encoded}) format("woff2")'
+    if text is None:
+        return _font_face(family, weight, style, source)
     codes = sorted({ord(char) for char in text})
     runs: list[list[int]] = []
     for code in codes:
@@ -780,9 +872,7 @@ def _embedded_face(body: bytes, family: str, weight: str, style: str, text: str)
             runs.append([code, code])
     # Faces of one family from several inlined SVGs combine: each draws the characters it has.
     ranges = ",".join(f"U+{a:X}" if a == b else f"U+{a:X}-{b:X}" for a, b in runs)
-    encoded = base64.b64encode(data.getvalue()).decode()
-    source = f'unicode-range:{ranges};src:url(data:font/woff2;base64,{encoded}) format("woff2")'
-    return _font_face(family, weight, style, source)
+    return _font_face(family, weight, style, f"unicode-range:{ranges};{source}")
 
 
 def _legend(source: str) -> tuple[dict[str, object] | None, int | None]:
@@ -844,10 +934,17 @@ def _bundle() -> str:
     return (files("mermaid_arch") / "assets" / "mermaid.min.js").read_text(encoding="utf-8")
 
 
-def _fonts(page: Page) -> tuple[str, ...]:
-    """Installed font families Chromium drew the tagged text of the mounted diagram with."""
+def _fonts(page: Page, result: dict[str, Any]) -> tuple[str, ...]:
+    """Include Chromium's transformed text in the subset and report the fonts it drew."""
     cdp = page.context.new_cdp_session(page)
     try:
+        if result["transformed"]:
+            # Keep source glyphs too, in case the export later stops applying the transform.
+            snapshot = cdp.send("DOMSnapshot.captureSnapshot", {"computedStyles": []})
+            strings = snapshot["strings"]
+            result["text"] += "".join(
+                strings[index] for index in snapshot["documents"][0]["layout"]["text"] if index >= 0
+            )
         cdp.send("DOM.enable")
         cdp.send("CSS.enable")
         root = cdp.send("DOM.getDocument")["root"]["nodeId"]

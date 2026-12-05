@@ -15,7 +15,7 @@ from fontTools.pens.ttGlyphPen import TTGlyphPen
 
 from mermaid_arch.browser import BrowserSession, svg_to_pdf, svg_to_png
 from mermaid_arch.checks import check_svg, svg_size
-from mermaid_arch.mermaid import load_preset, merge_config, render_mermaid
+from mermaid_arch.mermaid import _JS_HELPERS, load_preset, merge_config, render_mermaid
 from mermaid_arch.models import DiagramError, Engine, RenderOptions, Source
 from mermaid_arch.pipeline import Result, render_source
 
@@ -292,6 +292,43 @@ def test_shared_config_sits_under_frontmatter_and_pins_the_theme(browser_session
 
 
 @pytest.mark.browser
+def test_css_pruning_preserves_negated_hover(browser_session) -> None:
+    svg = render_mermaid(
+        browser_session,
+        "flowchart LR\n a --> b\n class a probe",
+        config={"themeCSS": ".probe:not(.probe:hover) rect {stroke-width:7.25px}"},
+    ).svg
+    with browser_session.page({"/": f"<!doctype html>{svg}"}) as page:
+        shape = page.locator(".probe > rect.label-container")
+        assert shape.evaluate("el => getComputedStyle(el).strokeWidth") == "7.25px"
+        page.locator(".node.probe").hover()
+        assert shape.evaluate("el => getComputedStyle(el).strokeWidth") != "7.25px"
+
+
+@pytest.mark.browser
+def test_css_pruning_ignores_comments_inside_and_between_rules(browser_session) -> None:
+    html = """<!doctype html><svg>
+        <style>
+            /* } ; */ @media (min-width: 1px) {
+                .absent { fill: red; }
+                .live/* ; } */[data-tag="/*literal*/"] { fill: green; }
+            }
+        </style>
+        <rect class="live" data-tag="/*literal*/" width="10" height="10"/>
+    </svg>"""
+    with browser_session.page({"/": html}) as page:
+        paint, rule_count = page.evaluate(f"""() => {{
+            {_JS_HELPERS}
+            const root = document.querySelector('svg');
+            pruneStyles(root);
+            return [getComputedStyle(root.querySelector('rect')).fill,
+                    root.querySelector('style').sheet.cssRules[0].cssRules.length];
+        }}""")
+    assert paint == "rgb(0, 128, 0)"
+    assert rule_count == 1
+
+
+@pytest.mark.browser
 def test_theme_css_discarded_by_mermaid_is_disclosed(browser_session) -> None:
     source = (
         "---\nconfig:\n  themeCSS: '.node > rect { stroke-width: 7.25px; }'\n---\n"
@@ -344,6 +381,32 @@ def test_legend_draws_a_key_and_names_a_role_no_element_has(browser_session) -> 
     [diagnostic] = result.warnings
     assert (diagnostic.code, diagnostic.line) == ("mermaid/legend-role-unused", 2)
     assert "'data'" in diagnostic.message
+
+
+@pytest.mark.browser
+def test_legend_swatches_follow_custom_dark_node_paint(browser_session) -> None:
+    svg = render_mermaid(
+        browser_session,
+        "flowchart LR\n %% legend: app Service\n a --> b\n class a app",
+        config={
+            "themeCSS": ".node.app > rect {fill:#abc; stroke:#123}"
+            "@media (prefers-color-scheme: dark) {"
+            " .node.app > rect {fill:#345; stroke:#def; stroke-dasharray:3 2}"
+            "}"
+        },
+    ).svg
+    for scheme, expected in (
+        ("light", ["rgb(170, 187, 204)", "rgb(17, 34, 51)", "none"]),
+        ("dark", ["rgb(51, 68, 85)", "rgb(221, 238, 255)", "3px, 2px"]),
+    ):
+        with browser_session.page({"/": f"<!doctype html>{svg}"}, color_scheme=scheme) as page:
+            shapes = page.locator(".node.app > rect.label-container, .legend rect")
+            paints = shapes.evaluate_all("""elements =>
+                elements.map(el => {
+                    const {fill, stroke, strokeDasharray} = getComputedStyle(el);
+                    return [fill, stroke, strokeDasharray];
+                })""")
+        assert paints == [expected, expected]
 
 
 def test_malformed_legend_entry_is_rejected_with_its_line() -> None:
