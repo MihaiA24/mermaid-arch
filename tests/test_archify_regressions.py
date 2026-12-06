@@ -8,6 +8,9 @@ _PAINT = """elements => elements.map(element => {
     const {fill, stroke} = getComputedStyle(element);
     return [fill, stroke];
 })"""
+_NEUTRAL = [["none", "rgb(255, 255, 255)"], ["none", "rgb(100, 116, 139)"]]
+_APP = [["none", "rgb(239, 246, 255)"], ["none", "rgb(37, 99, 235)"]]
+_MUTED = "rgb(203, 213, 225)"
 
 
 @pytest.mark.browser
@@ -138,6 +141,59 @@ def test_dark_state_markers_stay_solid_and_choices_keep_their_paint(browser_sess
             ["rgb(255, 244, 221)", "none"],
             ["none", "rgb(238, 222, 187)"],
         ]
+
+
+@pytest.mark.browser
+def test_hand_drawn_states_take_role_or_authored_paint(browser_session) -> None:
+    source = """stateDiagram-v2
+    Idle --> Busy
+    Busy --> Done
+    note right of Idle : waiting
+    classDef hot fill:#fde,stroke:#c06
+    class Busy app
+    class Done hot
+    """
+    svg = render_mermaid(
+        browser_session, source, preset="archify", config={"look": "handDrawn"}
+    ).svg
+    shapes = ".rough-node{} > .label-container > path"
+    with browser_session.page({"/": f"<!doctype html>{svg}"}) as page:
+        for node, paint in [
+            (".statediagram-state[id*='-state-Idle-']", _NEUTRAL),
+            (".statediagram-state[id*='-state-Busy-']", _APP),
+            (
+                ".statediagram-state[id*='-state-Done-']",
+                [["none", "rgb(255, 221, 238)"], ["none", "rgb(204, 0, 102)"]],
+            ),
+            (".statediagram-note", _NEUTRAL),
+        ]:
+            assert page.locator(shapes.format(node)).evaluate_all(_PAINT) == paint
+    with browser_session.page({"/": f"<!doctype html>{svg}"}, color_scheme="dark") as page:
+        labels = page.locator(".rough-node.statediagram-state .nodeLabel p")
+        assert labels.evaluate_all("ps => ps.map(p => getComputedStyle(p).color)") == [_MUTED] * 3
+
+
+@pytest.mark.browser
+def test_hand_drawn_classes_take_role_paint_and_notes_keep_mermaids(browser_session) -> None:
+    source = """classDiagram
+    Order --> Svc
+    cssClass "Svc" app
+    note for Order "pending"
+    """
+    svg = render_mermaid(
+        browser_session, source, preset="archify", config={"look": "handDrawn"}
+    ).svg
+    shapes = ".rough-node{} > .label-container > path"
+    with browser_session.page({"/": f"<!doctype html>{svg}"}) as page:
+        assert page.locator(shapes.format("[id*='-classId-Order-']")).evaluate_all(_PAINT) == (
+            _NEUTRAL
+        )
+        assert page.locator(shapes.format("[id*='-classId-Svc-']")).evaluate_all(_PAINT) == _APP
+        note = page.locator(shapes.format("[id$='-note0']")).first
+        assert note.evaluate("path => getComputedStyle(path).stroke") == "rgb(255, 245, 173)"
+    with browser_session.page({"/": f"<!doctype html>{svg}"}, color_scheme="dark") as page:
+        labels = page.locator(".rough-node.default .nodeLabel p")
+        assert labels.evaluate_all("ps => ps.map(p => getComputedStyle(p).color)") == [_MUTED] * 2
 
 
 @pytest.mark.browser

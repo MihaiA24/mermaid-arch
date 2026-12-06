@@ -499,13 +499,21 @@ _RENDER = (
         const path = root.querySelector(`path[data-edge="true"][data-id="${CSS.escape(edge.id)}"]`);
         if (path) path.classList.add(...edge.classes);
       }
-      if (presetCSS && diagram.type === 'flowchart-v2' && root.querySelector('.rough-node')) {
-        // RoughJS bakes authored paint into the paths, where Archify needs separate hatch,
-        // outline and dash values. Leave each role value alone unless Mermaid styled it.
-        const paint = document.createElement('span').style;
-        const properties = [
+      // RoughJS bakes authored paint into the paths, where Archify needs separate hatch,
+      // outline and dash values. Leave each role value alone unless Mermaid styled it.
+      const paint = document.createElement('span').style;
+      const keepRoughPaint = (node, styles) => {
+        if (!styles.length) return;
+        paint.cssText = styles.join(';');
+        for (const [property, variable] of [
           ['fill', '--fill'], ['stroke', '--stroke'], ['stroke-dasharray', '--dash'],
-        ];
+        ]) {
+          const value = paint.getPropertyValue(property);
+          if (value) node.style.setProperty(variable, value);
+        }
+        if (paint.stroke === 'none') node.classList.add('archify-no-outline');
+      };
+      if (presetCSS && diagram.type === 'flowchart-v2' && root.querySelector('.rough-node')) {
         for (const vertex of diagram.db.getVertices().values()) {
           const node = root.getElementById(`${id}-${vertex.domId}`);
           if (!node?.classList.contains('rough-node')) continue;
@@ -513,20 +521,16 @@ _RENDER = (
             node.classList.add('archify-datastore');
           }
           const compiled = diagram.db.getCompiledStyles(['default', 'node', ...vertex.classes]);
-          if (!compiled.length && !vertex.styles.length) continue;
-          paint.cssText = [...compiled, ...vertex.styles].join(';');
-          for (const [property, variable] of properties) {
-            const value = paint.getPropertyValue(property);
-            if (value) node.style.setProperty(variable, value);
-          }
-          if (paint.stroke === 'none') node.classList.add('archify-no-outline');
+          keepRoughPaint(node, [...compiled, ...vertex.styles]);
         }
       } else if (presetCSS && diagram.type === 'stateDiagram') {
         // Forks and joins use an unclassed RoughJS group, just like choices.
         diagram.db.extract(diagram.db.getRootDocV2());
-        for (const {shape, domId} of diagram.db.getData().nodes) {
-          if (shape === 'fork' || shape === 'join') {
-            root.getElementById(`${id}-${domId}`)?.classList.add('archify-fork-join');
+        for (const {shape, domId, cssCompiledStyles, cssStyles} of diagram.db.getData().nodes) {
+          const node = root.getElementById(`${id}-${domId}`);
+          if (shape === 'fork' || shape === 'join') node?.classList.add('archify-fork-join');
+          if (node?.classList.contains('rough-node')) {
+            keepRoughPaint(node, [...cssCompiledStyles, ...cssStyles]);
           }
         }
       }
