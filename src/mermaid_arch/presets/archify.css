@@ -43,7 +43,7 @@
   :root:is(.flowchart, .statediagram, .classDiagram, .erDiagram, .requirementDiagram) .rough-node .nodeLabel {
     color: var(--muted) !important;
   }
-  :root:is(.flowchart, .statediagram, .classDiagram, .requirementDiagram) .rough-node .nodeLabel b {
+  :root:is(.flowchart, .statediagram, .classDiagram, .requirementDiagram) .rough-node .nodeLabel:not([style*="color"]) b {
     color: var(--text);
   }
   .edgeLabel rect.background { fill: var(--bg) !important; }

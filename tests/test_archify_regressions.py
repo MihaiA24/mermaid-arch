@@ -252,6 +252,25 @@ def test_hand_drawn_er_and_requirement_boxes_take_role_or_authored_paint(browser
 
 
 @pytest.mark.browser
+def test_dark_hand_drawn_labels_keep_an_authored_colour(browser_session) -> None:
+    source = """flowchart LR
+    styled["<b>Styled</b> body"] --> plain["<b>Plain</b> body"]
+    style styled color:#f60
+    """
+    svg = render_mermaid(
+        browser_session, source, preset="archify", config={"look": "handDrawn"}
+    ).svg
+    with browser_session.page({"/": f"<!doctype html>{svg}"}, color_scheme="dark") as page:
+        colours = "elements => elements.map(element => getComputedStyle(element).color)"
+        for node, expected in [
+            ("styled", ["rgb(255, 102, 0)"] * 2),
+            ("plain", [_MUTED, "rgb(241, 245, 249)"]),
+        ]:
+            labels = page.locator(f"[id*='-flowchart-{node}-'] .nodeLabel :is(p, b)")
+            assert labels.evaluate_all(colours) == expected, node
+
+
+@pytest.mark.browser
 @pytest.mark.parametrize(
     ("look", "html_labels"), [("classic", False), ("handDrawn", False), ("handDrawn", True)]
 )
