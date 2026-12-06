@@ -5,6 +5,7 @@ import math
 import re
 import struct
 import xml.etree.ElementTree as ET
+from base64 import b64encode
 from contextlib import contextmanager
 from importlib.resources import files
 from pathlib import Path
@@ -15,7 +16,7 @@ from fontTools.pens.ttGlyphPen import TTGlyphPen
 
 from mermaid_arch.browser import BrowserSession, svg_to_pdf, svg_to_png
 from mermaid_arch.checks import check_svg, svg_size
-from mermaid_arch.mermaid import load_preset, merge_config, render_mermaid
+from mermaid_arch.mermaid import _JS_HELPERS, load_preset, merge_config, render_mermaid
 from mermaid_arch.models import DiagramError, Engine, RenderOptions, Source
 from mermaid_arch.pipeline import Result, render_source
 
@@ -39,16 +40,35 @@ def test_lopsided_diagram_that_fits_a_screen_is_not_flagged(box: str) -> None:
 
 
 @pytest.mark.browser
-@pytest.mark.parametrize("scale", [1.0, 1.5, 2.0])
-def test_raster_preserves_fractional_viewbox_size_and_alpha(browser_session, scale: float) -> None:
+def test_raster_preserves_dimensions_and_pixels_after_resizing(browser_session) -> None:
     svg = (
         '<svg xmlns="http://www.w3.org/2000/svg" width="100%" viewBox="4 -49 101.3 75.15">'
         '<rect x="8" y="0" width="5" height="5" fill="red"/></svg>'
     )
-    png = svg_to_png(browser_session, svg, scale=scale, background="transparent")
-    assert png[:8] == b"\x89PNG\r\n\x1a\n"
-    assert struct.unpack(">II", png[16:24]) == (math.ceil(101.3 * scale), math.ceil(75.15 * scale))
-    assert png[25] == 6  # RGBA, not a flattened white canvas.
+    svg_to_png(browser_session, svg, scale=0.5, background="transparent")
+    images = []
+    for scale in (1, 1.5, 2):
+        png = svg_to_png(browser_session, svg, scale=scale, background="transparent")
+        assert png[:8] == b"\x89PNG\r\n\x1a\n"
+        size = (math.ceil(101.3 * scale), math.ceil(75.15 * scale))
+        assert struct.unpack(">II", png[16:24]) == size
+        assert png[25] == 6  # RGBA, not a flattened canvas.
+        images.append([b64encode(png).decode(), scale])
+    with browser_session.page({"/": "<!doctype html>"}) as page:
+        pixels = page.evaluate(
+            """images => Promise.all(images.map(async ([encoded, scale]) => {
+                const blob = await (await fetch(`data:image/png;base64,${encoded}`)).blob();
+                const bitmap = await createImageBitmap(blob);
+                const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+                const ctx = canvas.getContext('2d');
+                ctx.drawImage(bitmap, 0, 0);
+                return [[6 * scale, 51 * scale], [0, 0]].map(
+                    ([x, y]) => Array.from(ctx.getImageData(x, y, 1, 1).data)
+                );
+            }))""",
+            images,
+        )
+    assert pixels == [[[255, 0, 0, 255], [0, 0, 0, 0]]] * len(images)
 
 
 @pytest.mark.browser
@@ -292,6 +312,43 @@ def test_shared_config_sits_under_frontmatter_and_pins_the_theme(browser_session
 
 
 @pytest.mark.browser
+def test_css_pruning_preserves_negated_hover(browser_session) -> None:
+    svg = render_mermaid(
+        browser_session,
+        "flowchart LR\n a --> b\n class a probe",
+        config={"themeCSS": ".probe:not(.probe:hover) rect {stroke-width:7.25px}"},
+    ).svg
+    with browser_session.page({"/": f"<!doctype html>{svg}"}) as page:
+        shape = page.locator(".probe > rect.label-container")
+        assert shape.evaluate("el => getComputedStyle(el).strokeWidth") == "7.25px"
+        page.locator(".node.probe").hover()
+        assert shape.evaluate("el => getComputedStyle(el).strokeWidth") != "7.25px"
+
+
+@pytest.mark.browser
+def test_css_pruning_ignores_comments_inside_and_between_rules(browser_session) -> None:
+    html = """<!doctype html><svg>
+        <style>
+            /* } ; */ @media (min-width: 1px) {
+                .absent { fill: red; }
+                .live/* ; } */[data-tag="/*literal*/"] { fill: green; }
+            }
+        </style>
+        <rect class="live" data-tag="/*literal*/" width="10" height="10"/>
+    </svg>"""
+    with browser_session.page({"/": html}) as page:
+        paint, rule_count = page.evaluate(f"""() => {{
+            {_JS_HELPERS}
+            const root = document.querySelector('svg');
+            pruneStyles(root);
+            return [getComputedStyle(root.querySelector('rect')).fill,
+                    root.querySelector('style').sheet.cssRules[0].cssRules.length];
+        }}""")
+    assert paint == "rgb(0, 128, 0)"
+    assert rule_count == 1
+
+
+@pytest.mark.browser
 def test_theme_css_discarded_by_mermaid_is_disclosed(browser_session) -> None:
     source = (
         "---\nconfig:\n  themeCSS: '.node > rect { stroke-width: 7.25px; }'\n---\n"
@@ -344,6 +401,108 @@ def test_legend_draws_a_key_and_names_a_role_no_element_has(browser_session) -> 
     [diagnostic] = result.warnings
     assert (diagnostic.code, diagnostic.line) == ("mermaid/legend-role-unused", 2)
     assert "'data'" in diagnostic.message
+
+
+@pytest.mark.browser
+def test_legend_swatches_follow_custom_dark_node_paint(browser_session) -> None:
+    svg = render_mermaid(
+        browser_session,
+        "flowchart LR\n %% legend: app Service\n a --> b\n class a app",
+        config={
+            "themeCSS": ".node.app > rect {fill:#abc; stroke:#123}"
+            "@media (prefers-color-scheme: dark) {"
+            " .node.app > rect {fill:#345; stroke:#def; stroke-dasharray:3 2}"
+            "}"
+        },
+    ).svg
+    for scheme, expected in (
+        ("light", ["rgb(170, 187, 204)", "rgb(17, 34, 51)", "none"]),
+        ("dark", ["rgb(51, 68, 85)", "rgb(221, 238, 255)", "3px, 2px"]),
+    ):
+        with browser_session.page({"/": f"<!doctype html>{svg}"}, color_scheme=scheme) as page:
+            shapes = page.locator(".node.app > rect.label-container, .legend rect")
+            paints = shapes.evaluate_all("""elements =>
+                elements.map(el => {
+                    const {fill, stroke, strokeDasharray} = getComputedStyle(el);
+                    return [fill, stroke, strokeDasharray];
+                })""")
+        assert paints == [expected, expected]
+
+
+@pytest.mark.browser
+@pytest.mark.parametrize(
+    ("preset", "property_name"), [(None, "fill"), ("archify", "fill"), ("archify", "--fill")]
+)
+def test_dark_legend_leaves_authored_swatch_css_in_control(
+    browser_session, preset: str | None, property_name: str
+) -> None:
+    source = "flowchart LR\n %% legend: app Service\n a --> b\n class a app"
+    css = (
+        ".node.app > rect.label-container {fill:#abc!important}"
+        f" .legend rect {{{property_name}:#fff}}"
+        "@media (prefers-color-scheme: dark) {"
+        " .node.app > rect.label-container {fill:#345!important}"
+        f" .legend rect {{{property_name}:#abc}}"
+        "}"
+    )
+    svg = render_mermaid(browser_session, source, preset=preset, config={"themeCSS": css}).svg
+    for scheme, expected in (
+        ("light", ["rgb(170, 187, 204)", "rgb(255, 255, 255)"]),
+        ("dark", ["rgb(51, 68, 85)", "rgb(170, 187, 204)"]),
+    ):
+        with browser_session.page({"/": f"<!doctype html>{svg}"}, color_scheme=scheme) as page:
+            shapes = page.locator(".node.app > rect.label-container, .legend rect")
+            fills = shapes.evaluate_all("shapes => shapes.map(r => getComputedStyle(r).fill)")
+            assert fills == expected
+
+
+@pytest.mark.browser
+@pytest.mark.parametrize(
+    ("role", "node_dash", "legend_dash"),
+    [
+        ("app", "none", "none"),
+        ("new", "6px, 4px", "3px, 2px"),
+        ("later", "2px, 4px", "1.5px, 2px"),
+        ("planned", "4px, 4px", "2px, 2px"),
+    ],
+)
+def test_archify_dark_legend_tracks_custom_node_paint_and_keeps_short_dashes(
+    browser_session, role: str, node_dash: str, legend_dash: str
+) -> None:
+    source = f"flowchart LR\n %% legend: {role} Service\n a --> b\n class a {role}"
+    css = f"@media (prefers-color-scheme: dark) {{.node.{role} {{--fill:#344556; --stroke:#def}}}}"
+    svg = render_mermaid(browser_session, source, preset="archify", config={"themeCSS": css}).svg
+    with browser_session.page({"/": f"<!doctype html>{svg}"}, color_scheme="dark") as page:
+        shapes = page.locator(f".node.{role} > rect.label-container, .legend rect")
+        assert shapes.evaluate_all(
+            """shapes => shapes.map(r => {
+                const {fill, stroke, strokeDasharray} = getComputedStyle(r);
+                return [fill, stroke, strokeDasharray];
+            })"""
+        ) == [
+            ["rgb(52, 69, 86)", "rgb(221, 238, 255)", node_dash],
+            ["rgb(52, 69, 86)", "rgb(221, 238, 255)", legend_dash],
+        ]
+
+
+@pytest.mark.browser
+@pytest.mark.parametrize("look", ["classic", "handDrawn"])
+def test_archify_dark_legend_follows_a_node_with_the_same_paint_in_both_schemes(
+    browser_session, look: str
+) -> None:
+    source = "flowchart LR\n %% legend: app Service\n a --> b\n class a app"
+    css = ":is(.node,.rough-node).app {--fill:#344556; --stroke:#def}"
+    svg = render_mermaid(
+        browser_session, source, preset="archify", config={"look": look, "themeCSS": css}
+    ).svg
+    with browser_session.page({"/": f"<!doctype html>{svg}"}, color_scheme="dark") as page:
+        paint = page.locator(".legend rect").evaluate(
+            """swatch => {
+                const {fill, stroke} = getComputedStyle(swatch);
+                return [fill, stroke];
+            }"""
+        )
+        assert paint == ["rgb(52, 69, 86)", "rgb(221, 238, 255)"]
 
 
 def test_malformed_legend_entry_is_rejected_with_its_line() -> None:

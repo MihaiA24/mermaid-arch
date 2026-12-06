@@ -237,22 +237,25 @@ def test_target_and_sketch_reach_d2(tmp_path: Path, capsys) -> None:
     assert 'id="streaks-' in svg  # d2 draws its sketch texture with these patterns
 
 
-def test_watch_rerenders_a_changed_source_until_interrupted(
-    tmp_path: Path, capsys, monkeypatch
+@pytest.mark.browser
+def test_watch_rebuilds_each_markdown_block_and_warns_once_per_rebuild(
+    tmp_path: Path, capsys, monkeypatch, in_own_thread
 ) -> None:
-    source = tmp_path / "diagram.d2"
-    source.write_text("a -> b")
+    source = tmp_path / "diagram.md"
+    source.write_text(
+        "```mermaid\nflowchart LR\n a --> b\n```\n```mermaid\nflowchart LR\n c --> d\n```\n"
+    )
     naps: list[float] = []
 
     def nap(seconds: float) -> None:
         naps.append(seconds)
         if len(naps) > 1:
             raise KeyboardInterrupt
-        source.write_text("a -> changed")
+        source.write_text(source.read_text().replace("a --> b", "a --> changed"))
 
     monkeypatch.setattr("mermaid_arch.cli.sleep", nap)
-    assert main(["render", str(source), "--preset", "archify", "--watch"]) == 0
+    assert in_own_thread(main, ["render", str(source), "--theme", "dark", "--watch"]) == 0
     captured = capsys.readouterr()
-    assert captured.out.count(f"{source} -> ") == 2
-    assert captured.err.count("warning options/ignored: --preset has no effect") == 2
-    assert ">changed<" in source.with_suffix(".svg").read_text()
+    assert captured.out.count(f"{source} -> ") == 4
+    assert captured.err.count("warning options/ignored: --theme has no effect") == 2
+    assert ">changed<" in (tmp_path / "diagram-1.svg").read_text()
