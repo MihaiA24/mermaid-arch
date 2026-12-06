@@ -202,6 +202,54 @@ def test_hand_drawn_classes_take_role_paint_and_notes_keep_mermaids(browser_sess
 
 
 @pytest.mark.browser
+def test_hand_drawn_er_and_requirement_boxes_take_role_or_authored_paint(browser_session) -> None:
+    sources = {
+        """erDiagram
+    CUSTOMER ||--o{ ORDER : places
+    CUSTOMER ||--|{ LINEITEM : has
+    CUSTOMER { string name }
+    ORDER { int id }
+    class ORDER app
+    style LINEITEM fill:#fde,stroke:#c06
+    """: ["[id*='-entity-CUSTOMER-']", "[id*='-entity-ORDER-']", "[id*='-entity-LINEITEM-']"],
+        """requirementDiagram
+    requirement r {
+    id: 1
+    text: t
+    risk: low
+    verifymethod: test
+    }
+    element e {
+    type: sim
+    }
+    element s {
+    type: sim
+    }
+    e - satisfies -> r
+    s - satisfies -> r
+    class r app
+    style s fill:#fde,stroke:#c06
+    """: ["[id$='-e']", "[id$='-r']", "[id$='-s']"],
+    }
+    styled = [["none", "rgb(255, 221, 238)"], ["none", "rgb(204, 0, 102)"]]
+    for source, (neutral, app, authored) in sources.items():
+        svg = render_mermaid(
+            browser_session, source, preset="archify", config={"look": "handDrawn"}
+        ).svg
+        with browser_session.page({"/": f"<!doctype html>{svg}"}) as page:
+            for node, paint in [(neutral, _NEUTRAL), (app, _APP), (authored, styled)]:
+                paths = page.locator(
+                    f".rough-node{node} > :is(.outer-path, .label-container) > path"
+                )
+                assert paths.evaluate_all(_PAINT) == paint, node
+        with browser_session.page({"/": f"<!doctype html>{svg}"}, color_scheme="dark") as page:
+            colours = page.locator(".rough-node .nodeLabel p").evaluate_all(
+                "ps => ps.map(p => getComputedStyle(p).color)"
+            )
+            assert colours and set(colours) == {_MUTED}
+
+
+@pytest.mark.browser
 @pytest.mark.parametrize(
     ("look", "html_labels"), [("classic", False), ("handDrawn", False), ("handDrawn", True)]
 )
