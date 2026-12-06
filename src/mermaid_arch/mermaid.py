@@ -523,14 +523,15 @@ _RENDER = (
           const compiled = diagram.db.getCompiledStyles(['default', 'node', ...vertex.classes]);
           keepRoughPaint(node, [...compiled, ...vertex.styles]);
         }
-      } else if (presetCSS && diagram.type === 'stateDiagram') {
-        // Forks and joins use an unclassed RoughJS group, just like choices.
-        diagram.db.extract(diagram.db.getRootDocV2());
-        for (const {shape, domId, cssCompiledStyles, cssStyles} of diagram.db.getData().nodes) {
-          const node = root.getElementById(`${id}-${domId}`);
-          if (shape === 'fork' || shape === 'join') node?.classList.add('archify-fork-join');
-          if (node?.classList.contains('rough-node')) {
-            keepRoughPaint(node, [...cssCompiledStyles, ...cssStyles]);
+      } else if (presetCSS && ['stateDiagram', 'er', 'requirement'].includes(diagram.type)) {
+        if (diagram.type === 'stateDiagram') diagram.db.extract(diagram.db.getRootDocV2());
+        for (const node of diagram.db.getData().nodes) {
+          const {id: name, domId, shape, cssCompiledStyles, cssStyles} = node;
+          const element = root.getElementById(`${id}-${domId ?? name}`);
+          // Forks and joins use an unclassed RoughJS group, just like choices.
+          if (shape === 'fork' || shape === 'join') element?.classList.add('archify-fork-join');
+          if (element?.classList.contains('rough-node')) {
+            keepRoughPaint(element, [...cssCompiledStyles ?? [], ...cssStyles]);
           }
         }
       }

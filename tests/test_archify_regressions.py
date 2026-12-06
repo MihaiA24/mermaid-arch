@@ -148,10 +148,13 @@ def test_hand_drawn_states_take_role_or_authored_paint(browser_session) -> None:
     source = """stateDiagram-v2
     Idle --> Busy
     Busy --> Done
+    Done --> Bare
     note right of Idle : waiting
     classDef hot fill:#fde,stroke:#c06
+    classDef bare fill:#123,stroke:none
     class Busy app
     class Done hot
+    class Bare bare
     """
     svg = render_mermaid(
         browser_session, source, preset="archify", config={"look": "handDrawn"}
@@ -165,12 +168,14 @@ def test_hand_drawn_states_take_role_or_authored_paint(browser_session) -> None:
                 ".statediagram-state[id*='-state-Done-']",
                 [["none", "rgb(255, 221, 238)"], ["none", "rgb(204, 0, 102)"]],
             ),
+            # Without an outline the lone hatch keeps the authored fill, not the role border.
+            (".statediagram-state[id*='-state-Bare-']", [["none", "rgb(17, 34, 51)"]]),
             (".statediagram-note", _NEUTRAL),
         ]:
             assert page.locator(shapes.format(node)).evaluate_all(_PAINT) == paint
     with browser_session.page({"/": f"<!doctype html>{svg}"}, color_scheme="dark") as page:
         labels = page.locator(".rough-node.statediagram-state .nodeLabel p")
-        assert labels.evaluate_all("ps => ps.map(p => getComputedStyle(p).color)") == [_MUTED] * 3
+        assert labels.evaluate_all("ps => ps.map(p => getComputedStyle(p).color)") == [_MUTED] * 4
 
 
 @pytest.mark.browser
@@ -189,8 +194,8 @@ def test_hand_drawn_classes_take_role_paint_and_notes_keep_mermaids(browser_sess
             _NEUTRAL
         )
         assert page.locator(shapes.format("[id*='-classId-Svc-']")).evaluate_all(_PAINT) == _APP
-        note = page.locator(shapes.format("[id$='-note0']")).first
-        assert note.evaluate("path => getComputedStyle(path).stroke") == "rgb(255, 245, 173)"
+        note = page.locator(shapes.format("[id$='-note0']")).evaluate_all(_PAINT)
+        assert note == [["none", "rgb(255, 245, 173)"], ["none", "rgb(228, 219, 149)"]]
     with browser_session.page({"/": f"<!doctype html>{svg}"}, color_scheme="dark") as page:
         labels = page.locator(".rough-node.default .nodeLabel p")
         assert labels.evaluate_all("ps => ps.map(p => getComputedStyle(p).color)") == [_MUTED] * 2
