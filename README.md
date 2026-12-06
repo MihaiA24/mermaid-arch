@@ -253,7 +253,9 @@ Explicit `classDef` and `style` colours stay as written in dark mode, under both
 
 Under Mermaid, `--preset archify` styles flowcharts and sequence diagrams fully, and state
 diagrams except the `<<choice>>` diamond. In class, ER, requirement, mindmap, kanban and block
-diagrams, some parts such as dividers keep the theme's colours.
+diagrams, some parts such as dividers keep the theme's colours. With `look: handDrawn`, it
+colours the nodes of flowchart, state, class, ER and requirement diagrams; nodes in other
+diagrams, such as mindmap and block, keep Mermaid's hand-drawn colours.
 
 - A gantt chart takes the render date as today: it draws a today line there and starts a first
   task that has no start date on it, so its output changes from day to day. For `--verify`, date
