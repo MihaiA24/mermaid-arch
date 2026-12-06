@@ -39,7 +39,8 @@
   :root:is(.flowchart, .statediagram, .classDiagram, .erDiagram, .requirementDiagram) .rough-node .label text {
     fill: var(--muted) !important;
   }
-  :root:is(.flowchart, .statediagram, .classDiagram, .erDiagram, .requirementDiagram) .rough-node .nodeLabel p {
+  /* On the span, so a `color` from `style` or `classDef`, inline there, still wins. */
+  :root:is(.flowchart, .statediagram, .classDiagram, .erDiagram, .requirementDiagram) .rough-node .nodeLabel {
     color: var(--muted) !important;
   }
   :root:is(.flowchart, .statediagram, .classDiagram, .requirementDiagram) .rough-node .nodeLabel b {

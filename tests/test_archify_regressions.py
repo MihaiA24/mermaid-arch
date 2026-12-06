@@ -209,8 +209,8 @@ def test_hand_drawn_er_and_requirement_boxes_take_role_or_authored_paint(browser
     CUSTOMER ||--|{ LINEITEM : has
     CUSTOMER { string name }
     ORDER { int id }
-    class ORDER app
-    style LINEITEM fill:#fde,stroke:#c06
+    class ORDER,LINEITEM app
+    style LINEITEM fill:#fde,stroke:#c06,color:#f60
     """: ["[id*='-entity-CUSTOMER-']", "[id*='-entity-ORDER-']", "[id*='-entity-LINEITEM-']"],
         """requirementDiagram
     requirement r {
@@ -227,8 +227,8 @@ def test_hand_drawn_er_and_requirement_boxes_take_role_or_authored_paint(browser
     }
     e - satisfies -> r
     s - satisfies -> r
-    class r app
-    style s fill:#fde,stroke:#c06
+    class r,s app
+    style s fill:#fde,stroke:#c06,color:#f60
     """: ["[id$='-e']", "[id$='-r']", "[id$='-s']"],
     }
     styled = [["none", "rgb(255, 221, 238)"], ["none", "rgb(204, 0, 102)"]]
@@ -242,11 +242,13 @@ def test_hand_drawn_er_and_requirement_boxes_take_role_or_authored_paint(browser
                     f".rough-node{node} > :is(.outer-path, .label-container) > path"
                 )
                 assert paths.evaluate_all(_PAINT) == paint, node
+        # Dark mode mutes plain labels but keeps an authored label colour.
         with browser_session.page({"/": f"<!doctype html>{svg}"}, color_scheme="dark") as page:
-            colours = page.locator(".rough-node .nodeLabel p").evaluate_all(
-                "ps => ps.map(p => getComputedStyle(p).color)"
-            )
-            assert colours and set(colours) == {_MUTED}
+            colours = "ps => [...new Set(ps.map(p => getComputedStyle(p).color))]"
+            plain = page.locator(f".rough-node:not({authored}) .nodeLabel p")
+            assert plain.evaluate_all(colours) == [_MUTED]
+            styled_label = page.locator(f".rough-node{authored} .nodeLabel p")
+            assert styled_label.evaluate_all(colours) == ["rgb(255, 102, 0)"]
 
 
 @pytest.mark.browser
