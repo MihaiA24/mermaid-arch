@@ -474,6 +474,7 @@ def _compare_all(
 def _write_all(payloads: list[tuple[OutputFormat, Path, bytes]]) -> tuple[Output, ...]:
     """Stage all payloads first; each replacement is atomic, not a multi-file transaction."""
     staged: list[Path] = []
+    target = Path()
     try:
         for _, target, data in payloads:
             target.parent.mkdir(parents=True, exist_ok=True)

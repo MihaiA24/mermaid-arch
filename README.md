@@ -21,6 +21,12 @@ uv tool install https://github.com/MihaiA24/mermaid-arch/releases/download/v0.2.
 mermaid-arch doctor
 ```
 
+As a dev dependency of another project, run as `uv run mermaid-arch`:
+
+```sh
+uv add --dev "mermaid-arch @ https://github.com/MihaiA24/mermaid-arch/releases/download/v0.2.0/mermaid_arch-0.2.0-py3-none-any.whl"
+```
+
 `doctor` reports the D2 executable, browser, fonts, and cached icons. If no system browser or
 cached Playwright Chromium works, run `mermaid-arch install-browser`.
 
@@ -69,7 +75,7 @@ Run `mermaid-arch render --help` for all options and source directives.
 
 ### Checked delivery
 
-`check` compiles and validates diagrams without writing files. Compiling does not detect
+`check` compiles and validates diagrams without writing diagram outputs. Compiling does not detect
 overlaps or verify that the diagram matches the code. Inspect the PNG before sharing it.
 
 `render` finishes every conversion for a source before replacing its outputs. A compile,
@@ -77,8 +83,8 @@ validation, or conversion failure preserves the previous files for that source. 
 in the batch still run. Each replacement is atomic, but an I/O failure can leave a partly
 updated set.
 
-Use `render --verify` in CI to compare existing files with a new render without writing anything.
-Match the fonts, Chromium, and icon packs used for the original render. `--json` reports
+Use `render --verify` in CI to compare existing files with a new render without writing diagram
+outputs. Match the fonts, Chromium, and icon packs used for the original render. `--json` reports
 diagnostics, the renderer, output sizes and SHA-256 values, and the fonts and icon packs used.
 Exit codes are `0` for success, including warnings, `1` for render or check failures, and `2`
 for invalid usage.
