@@ -120,11 +120,10 @@ class BrowserSession:
         self,
         files: Mapping[str, bytes | str | Path],
         *,
-        scale: float = 1.0,
         color_scheme: Literal["light", "dark"] = "light",
     ) -> Iterator[Page]:
         """A fresh page at `INTERNAL_ORIGIN + "/"` that can load `files` (URL path → body) only."""
-        page = self._open(lambda route: _serve(route, files), scale, color_scheme)
+        page = self._open(lambda route: _serve(route, files), color_scheme)
         try:
             page.goto(INTERNAL_ORIGIN + "/")
             yield page
@@ -194,14 +193,11 @@ class BrowserSession:
     def _open(
         self,
         serve: Callable[[Route], None],
-        scale: float = 1.0,
         color_scheme: Literal["light", "dark"] = "light",
         script: str | None = None,
     ) -> Page:
         """A blank page in a context of its own, where `serve` answers every request."""
-        context = self._launched().new_context(
-            device_scale_factor=scale, color_scheme=color_scheme, service_workers="block"
-        )
+        context = self._launched().new_context(color_scheme=color_scheme, service_workers="block")
         try:
             context.route("**/*", serve)
             context.route_web_socket("**/*", lambda socket: socket.close())

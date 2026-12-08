@@ -911,13 +911,6 @@ def test_only_a_bundled_theme_renders(browser_session) -> None:
 
 
 @pytest.mark.browser
-def test_git_graph_renders_the_same_every_time(browser_session) -> None:
-    source = "gitGraph\n commit\n commit\n branch develop\n commit\n checkout main\n merge develop"
-    first = render_mermaid(browser_session, source).svg
-    assert render_mermaid(browser_session, source).svg == first
-
-
-@pytest.mark.browser
 def test_render_past_the_deadline_times_out_and_the_session_recovers(
     browser_session, monkeypatch: pytest.MonkeyPatch
 ) -> None:

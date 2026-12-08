@@ -11,7 +11,7 @@ from pathlib import Path
 
 from playwright.sync_api import Error as PlaywrightError
 
-from mermaid_arch.browser import BrowserSession, svg_to_pdf, svg_to_png
+from mermaid_arch.browser import BrowserSession, _first_line, svg_to_pdf, svg_to_png
 from mermaid_arch.checks import check_svg
 from mermaid_arch.d2 import d2_viewer_themes, render_d2
 from mermaid_arch.mermaid import render_mermaid
@@ -119,7 +119,11 @@ def render_source(
             ignored = [d for d in ignored if d.message not in warned]
             warned.update(d.message for d in ignored)
         diagnostics += ignored
-        main = _render(engine, source, text, options, session)
+        main = (
+            _render_d2(source, options, theme=options.theme, dark_theme=options.dark_theme)
+            if engine is Engine.D2
+            else _render_mermaid(source, text, options, session, theme=options.theme)
+        )
         diagnostics += main.warnings
         diagnostics += check_svg(main.svg)
         if any(d.severity == "error" for d in diagnostics):
@@ -137,10 +141,9 @@ def render_source(
         return _result(source, engine, (*diagnostics, *exc.diagnostics), renderer=renderer)
     except PlaywrightError as exc:
         # A crashed or closed Chromium fails this source only; the batch goes on.
-        detail = exc.message.strip().splitlines()[0] if exc.message.strip() else type(exc).__name__
         failed = error(
             "browser/failed",
-            f"Chromium failed while rendering: {detail}",
+            f"Chromium failed while rendering: {_first_line(exc)}",
             hint="run the command again; if it fails again, run `mermaid-arch doctor`",
         )
         return _result(source, engine, (*diagnostics, failed), renderer=renderer)
@@ -271,40 +274,34 @@ def _ignored_options(
             for flag, used in given.items()
             if used
         ]
-    ignored: list[Diagnostic] = []
-    if options.layout is not None:
-        ignored.append(
-            warning(
-                "options/ignored",
-                "--layout has no effect on Mermaid sources: it selects the D2 layout engine",
-                hint="drop --layout; a Mermaid diagram declares its layout in its frontmatter",
-            )
-        )
-    if options.pad is not None:
-        ignored.append(
-            warning(
-                "options/ignored",
-                "--pad has no effect on Mermaid sources: it sets D2's padding",
-                hint="drop --pad for Mermaid sources",
-            )
-        )
-    if options.target is not None:
-        ignored.append(
-            warning(
-                "options/ignored",
-                "--target has no effect on Mermaid sources: it selects a D2 board",
-                hint="drop --target for Mermaid sources",
-            )
-        )
-    if options.sketch:
-        ignored.append(
-            warning(
-                "options/ignored",
-                "--sketch has no effect on Mermaid sources: it turns on D2's hand-drawn look",
-                hint="set `look: handDrawn` in the source's frontmatter config and render it "
-                "with `%% renderer: mermaid`",
-            )
-        )
+    given = {
+        "--layout": (
+            options.layout is not None,
+            "it selects the D2 layout engine",
+            "drop --layout; a Mermaid diagram declares its layout in its frontmatter",
+        ),
+        "--pad": (
+            options.pad is not None,
+            "it sets D2's padding",
+            "drop --pad for Mermaid sources",
+        ),
+        "--target": (
+            options.target is not None,
+            "it selects a D2 board",
+            "drop --target for Mermaid sources",
+        ),
+        "--sketch": (
+            options.sketch,
+            "it turns on D2's hand-drawn look",
+            "set `look: handDrawn` in the source's frontmatter config and render it "
+            "with `%% renderer: mermaid`",
+        ),
+    }
+    ignored = [
+        warning("options/ignored", f"{flag} has no effect on Mermaid sources: {why}", hint=hint)
+        for flag, (used, why, hint) in given.items()
+        if used
+    ]
     themes = (("--theme", options.theme), ("--dark-theme", options.dark_theme))
     if options.renderer == "pele":
         ignored += [
@@ -339,14 +336,6 @@ def _ignored_options(
             )
         )
     return ignored
-
-
-def _render(
-    engine: Engine, source: Source, text: str, options: RenderOptions, session: BrowserSession
-) -> SvgResult:
-    if engine is Engine.D2:
-        return _render_d2(source, options, theme=options.theme, dark_theme=options.dark_theme)
-    return _render_mermaid(source, text, options, session, theme=options.theme)
 
 
 def _render_mermaid(

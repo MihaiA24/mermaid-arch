@@ -995,13 +995,13 @@ def _legend(source: str) -> tuple[dict[str, object] | None, int | None]:
                 error(
                     "mermaid/legend",
                     f"second `%% {directive}:` directive",
-                    line=source.count("\n", 0, duplicate.start()) + 1,
+                    line=_line(source, duplicate.start()),
                     hint=f"keep all entries in one `%% {directive}:` directive",
                 )
             )
     if found is None:
         return None, None
-    line = source.count("\n", 0, found.start()) + 1
+    line = _line(source, found.start())
     items: list[list[str]] = []
     for entry in found[1].split("|"):
         role, _, label = entry.strip().partition(" ")
@@ -1112,11 +1112,15 @@ def _validate_pack(pack: object, prefix: str) -> None:
         raise ValueError("not an Iconify icon set with the expected prefix and icons map")
 
 
+def _line(source: str, offset: int) -> int:
+    return source.count("\n", 0, offset) + 1
+
+
 def _theme_css_line(source: str) -> int | None:
     """File line of a `themeCSS` key in the frontmatter or an init directive, if there is one."""
     for block in (*_FRONTMATTER.finditer(source), *_DIRECTIVE.finditer(source)):
         if key := _THEME_CSS.search(block[0]):
-            return source.count("\n", 0, block.start() + key.end()) + 1
+            return _line(source, block.start() + key.end())
     return None
 
 
@@ -1139,4 +1143,4 @@ def _file_line(source: str, parser_line: int) -> int:
     if not positions:
         return 1
     original = positions[min(offset, len(positions) - 1)]
-    return source.count("\n", 0, original) + 1
+    return _line(source, original)
