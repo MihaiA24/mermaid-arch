@@ -202,22 +202,6 @@ _JS_HELPERS = r"""
     };
   }
 
-  // Mermaid's `.node circle, .node rect…` and neo `.node path` rules repaint label-icon
-  // artwork. Restore the authored paint, or SVG's initial paint where none is authored.
-  function keepIconColours(root) {
-    const initial = {fill: 'currentColor', stroke: 'none', 'stroke-width': '1'};
-    const shapes = 'path, circle, ellipse, rect, polygon, polyline, line';
-    for (const icon of root.querySelectorAll('svg.label-icon')) {
-      for (const shape of icon.querySelectorAll(shapes)) {
-        for (const [name, unpainted] of Object.entries(initial)) {
-          const painted = shape.closest(`[${name}]`);
-          const value = icon.contains(painted) ? painted.getAttribute(name) : unpainted;
-          shape.style.setProperty(name, value);
-        }
-      }
-    }
-  }
-
   // A key of role squares in the top-left corner, beside the title when there is room above
   // the diagram; otherwise the canvas grows upwards. Returns the roles that style nothing.
   function addLegend(root, {items, arrows}, {sampleDark = false, archify = false} = {}) {
@@ -548,6 +532,22 @@ _RENDER = (
       };
     } catch (e) {
       return {ok: false, message: String(e.message || e), line: e.hash?.loc?.first_line};
+    }
+  }
+
+  // Mermaid's `.node circle, .node rect…` and neo `.node path` rules repaint label-icon
+  // artwork. Restore the authored paint, or SVG's initial paint where none is authored.
+  function keepIconColours(root) {
+    const initial = {fill: 'currentColor', stroke: 'none', 'stroke-width': '1'};
+    const shapes = 'path, circle, ellipse, rect, polygon, polyline, line';
+    for (const icon of root.querySelectorAll('svg.label-icon')) {
+      for (const shape of icon.querySelectorAll(shapes)) {
+        for (const [name, unpainted] of Object.entries(initial)) {
+          const painted = shape.closest(`[${name}]`);
+          const value = icon.contains(painted) ? painted.getAttribute(name) : unpainted;
+          shape.style.setProperty(name, value);
+        }
+      }
     }
   }
 """
@@ -1019,7 +1019,7 @@ def _legend(source: str) -> tuple[dict[str, object] | None, int | None]:
 
 
 def _subset(pack: Mapping[str, Any], names: set[str]) -> dict[str, Any]:
-    """`pack` with only the icons and aliases `names` draw on; an alias's parent may be one."""
+    """Keep the validated `names` and any aliases and icons they refer to."""
     icons, aliases = pack["icons"], pack.get("aliases", {})
     kept_icons: dict[str, Any] = {}
     kept_aliases: dict[str, Any] = {}
@@ -1028,11 +1028,10 @@ def _subset(pack: Mapping[str, Any], names: set[str]) -> dict[str, Any]:
         name = pending.pop()
         if name in icons:
             kept_icons[name] = icons[name]
-        elif name in aliases and name not in kept_aliases:
-            kept_aliases[name] = aliases[name]
-            parent = aliases[name].get("parent") if isinstance(aliases[name], dict) else None
-            if isinstance(parent, str):
-                pending.append(parent)
+        elif name not in kept_aliases:
+            alias = aliases[name]
+            kept_aliases[name] = alias
+            pending.append(alias["parent"])
     return {**pack, "icons": kept_icons, "aliases": kept_aliases}
 
 

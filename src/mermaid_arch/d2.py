@@ -88,8 +88,7 @@ def find_d2() -> tuple[Path, str]:
         ) from None
 
 
-def d2_version() -> str:
-    binary, _ = find_d2()
+def d2_version(binary: Path) -> str:
     try:
         completed = subprocess.run(
             [str(binary), "--version"],
@@ -185,17 +184,15 @@ def d2_viewer_themes(source_text: str, options: RenderOptions) -> tuple[str, str
 
     A dark id of -1 means "same as light" in d2, so it resolves to the light id.
     """
-    declared_light = declared_dark = None
+    declared_light, declared_dark = DEFAULT_LIGHT_THEME, DEFAULT_DARK_THEME
     config = _D2_CONFIG.search(source_text)
     if config is not None:
         if match := _CONFIG_THEME.search(config["body"]):
             declared_light = match["id"]
         if match := _CONFIG_DARK_THEME.search(config["body"]):
             declared_dark = match["id"]
-    light = options.theme if options.theme is not None else declared_light or DEFAULT_LIGHT_THEME
+    light = options.theme if options.theme is not None else declared_light
     dark = options.dark_theme if options.dark_theme is not None else declared_dark
-    if dark is None:
-        dark = DEFAULT_DARK_THEME
     return light, light if dark == "-1" else dark
 
 

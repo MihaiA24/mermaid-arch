@@ -173,14 +173,13 @@ def markdown_sources(path: Path) -> list[Source]:
         start = index
         while index < len(lines) and not closing.fullmatch(lines[index]):
             index += 1
-        body = lines[start:index]
-        index += 1  # past the closing fence; an unclosed fence ends with the file
         kind = next(iter(opening["info"].split()), "").lower()
-        if kind not in Engine:
-            continue
-        # Content lines lose up to as many leading spaces as indent the opening fence.
-        text = re.sub(rf"(?m)^ {{0,{indent}}}", "", "".join(f"{line}\n" for line in body))
-        sources.append(Source(path, Engine(kind), text, line=start + 1, block=len(sources) + 1))
+        if kind in Engine:
+            # Content lines lose up to as many leading spaces as indent the opening fence.
+            body = lines[start:index]
+            text = re.sub(rf"(?m)^ {{0,{indent}}}", "", "".join(f"{line}\n" for line in body))
+            sources.append(Source(path, Engine(kind), text, line=start + 1, block=len(sources) + 1))
+        index += 1  # past the closing fence; an unclosed fence ends with the file
     if not sources:
         raise DiagramError(
             error(
@@ -486,7 +485,6 @@ def _compare_all(
 def _write_all(payloads: list[tuple[OutputFormat, Path, bytes]]) -> tuple[Output, ...]:
     """Stage all payloads first; each replacement is atomic, not a multi-file transaction."""
     staged: list[Path] = []
-    target = Path()
     try:
         for _, target, data in payloads:
             target.parent.mkdir(parents=True, exist_ok=True)

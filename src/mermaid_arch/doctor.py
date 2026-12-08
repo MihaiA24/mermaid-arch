@@ -41,8 +41,8 @@ def run_doctor() -> tuple[tuple[Check, ...], bool]:
     checks = (
         Check("mermaid-arch", "ok", __version__),
         _d2(),
-        _mermaid(),
-        _pele(),
+        _bundled("mermaid", "mermaid.min.js", MERMAID_VERSION),
+        _bundled("pele", "pele.global.js", PELE_VERSION),
         *_browser(),
         _icon_cache(),
     )
@@ -53,7 +53,7 @@ def run_doctor() -> tuple[tuple[Check, ...], bool]:
 def _d2() -> Check:
     try:
         binary, origin = find_d2()
-        version = d2_version()
+        version = d2_version(binary)
     except DiagramError as exc:
         return _missing("d2", exc)
     hint = None
@@ -65,28 +65,15 @@ def _d2() -> Check:
     return Check("d2", "ok", f"{version} at {binary} ({origin})", hint)
 
 
-def _mermaid() -> Check:
-    asset = files("mermaid_arch") / "assets" / "mermaid.min.js"
-    if not asset.is_file():
+def _bundled(name: str, asset: str, version: str) -> Check:
+    if not (files("mermaid_arch") / "assets" / asset).is_file():
         return Check(
-            "mermaid",
+            name,
             "missing",
-            f"the bundled mermaid.min.js ({MERMAID_VERSION}) is not in the installed package",
+            f"the bundled {asset} ({version}) is not in the installed package",
             hint="reinstall mermaid-arch as the README's Install section shows",
         )
-    return Check("mermaid", "ok", f"{MERMAID_VERSION} (bundled)")
-
-
-def _pele() -> Check:
-    asset = files("mermaid_arch") / "assets" / "pele.global.js"
-    if not asset.is_file():
-        return Check(
-            "pele",
-            "missing",
-            f"the bundled pele.global.js ({PELE_VERSION}) is not in the installed package",
-            hint="reinstall mermaid-arch as the README's Install section shows",
-        )
-    return Check("pele", "ok", f"{PELE_VERSION} (bundled)")
+    return Check(name, "ok", f"{version} (bundled)")
 
 
 def _browser() -> tuple[Check, Check]:

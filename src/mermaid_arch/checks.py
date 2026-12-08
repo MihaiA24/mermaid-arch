@@ -62,7 +62,7 @@ def check_svg(svg: str) -> list[Diagnostic]:
     except ValueError as exc:
         return [error("svg/malformed", str(exc))]
     if width <= 0 or height <= 0:
-        return [error("svg/empty", f"the diagram has no area ({_fmt(width)}×{_fmt(height)})")]
+        return [error("svg/empty", f"the diagram has no area ({width:g}×{height:g})")]
     if not _has_drawable(root):
         return [
             error(
@@ -77,7 +77,7 @@ def check_svg(svg: str) -> list[Diagnostic]:
         return [
             warning(
                 "svg/aspect-ratio",
-                f"the diagram is {_fmt(width)}×{_fmt(height)}, {ratio:.1f}× {shape}; "
+                f"the diagram is {width:g}×{height:g}, {ratio:.1f}× {shape}; "
                 "it will be hard to read on one page or screen",
                 hint="flip the flow direction (D2 `direction: right`/`down`, Mermaid "
                 "`flowchart LR`/`TB`), switch D2 to the elk layout (`--layout elk`), or split "
@@ -122,7 +122,3 @@ def _has_drawable(element: ET.Element) -> bool:
 
 def _local(tag: str) -> str:
     return tag.rpartition("}")[2]
-
-
-def _fmt(value: float) -> str:
-    return f"{value:g}"
