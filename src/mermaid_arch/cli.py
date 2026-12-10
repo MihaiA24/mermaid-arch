@@ -361,14 +361,17 @@ def _targets(
 
 
 def _check_targets(plan: Plan, args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
-    jobs = [item for item in plan if not isinstance(item, Result)]
-    if args.output is not None and len(jobs) > 1:
+    # -o accepts one source, so only a Markdown file can produce multiple jobs here.
+    if args.output is not None and len(plan) > 1:
         parser.error(
-            f"-o FILE writes one diagram, but {jobs[0][0].path} has {len(jobs)} diagram blocks: "
+            f"-o FILE writes one diagram, but {args.sources[0]} has {len(plan)} diagram blocks: "
             "use --out-dir DIR"
         )
     claimed: dict[Path, Path] = {}
-    for source, targets in jobs:
+    for item in plan:
+        if isinstance(item, Result):
+            continue
+        source, targets = item
         for target in targets.values():
             key = target.resolve()
             if key in claimed:

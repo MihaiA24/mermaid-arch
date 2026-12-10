@@ -26,6 +26,7 @@ from mermaid_arch.mermaid import (
     _fonts,
     _icon_references,
     _legend,
+    _line,
     _unused_roles,
     load_preset,
     merge_config,
@@ -175,13 +176,13 @@ def renderer_for(source: str, default: str) -> str:
     found = next(directives, None)
     if found is None:
         return default
-    line = source.count("\n", 0, found.start()) + 1
+    line = _line(source, found.start())
     if duplicate := next(directives, None):
         raise DiagramError(
             error(
                 "mermaid/renderer",
                 "second `%% renderer:` directive",
-                line=source.count("\n", 0, duplicate.start()) + 1,
+                line=_line(source, duplicate.start()),
                 hint="keep one `%% renderer:` directive",
             )
         )
@@ -473,10 +474,6 @@ def _children(text: str, start: int) -> tuple[list[tuple[str, int]], int]:
                 children.append((key[1], key.end()))
         at = stop + 1
     return children, at
-
-
-def _line(source: str, offset: int) -> int:
-    return source.count("\n", 0, offset) + 1
 
 
 def _ignored(source: str, config: Mapping[str, object] | None) -> list[Diagnostic]:
